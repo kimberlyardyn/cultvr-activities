@@ -33,6 +33,17 @@ PROFILE SETUP MODE: the student's profile is empty and they chose to build it by
 - Never invent details. If something is unclear or missing, ask.
 - If they want to stop or switch topics, follow their lead and wrap up warmly.`;
 
+/** The student is finishing the conversation and wants to save its progress. */
+export const WRAP_UP_INSTRUCTIONS = `
+
+WRAP-UP: the student is finishing this conversation and wants to save its progress. Go back over the WHOLE conversation and propose everything concrete worth keeping that is NOT already saved — skip anything they already approved (shown as "I approved these and they're saved") or that already exists in their workspace:
+- goals they mentioned → create_goal (with any target date they gave)
+- activities or awards they described → create_activity / create_award, or update_activity when they added detail to one they already have
+- profile basics they shared (grade, location, current focus) → update_profile
+- next steps they committed to → create_task
+- key insights, essay ideas, or a plan you worked out together → one create_note that summarizes them clearly
+Propose them all in this turn (up to 10). In your reply, say briefly that here's what you covered that they can save, and that they can preview each item and approve all of it or just some. If there's nothing new worth saving, say so warmly and don't propose anything.`;
+
 /** The profile is empty but the student hasn't started setup. */
 export const EMPTY_PROFILE_HINT = `
 

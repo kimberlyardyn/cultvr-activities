@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  BookmarkCheck,
   Check,
   FileText,
   Keyboard,
@@ -27,10 +28,18 @@ import {
   type AgentToolName,
 } from "@/lib/agent/tools";
 import { ResumeImportModal } from "@/components/activities-tab";
-import { ProposalCards } from "@/components/agent-proposals";
+import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
 import { useVoiceConversation, type VoicePhase } from "@/components/use-voice-conversation";
 
-type ChatMessage = { role: "user" | "agent"; text: string; trace?: string[]; spoken?: boolean };
+type SavedItem = { tool: string; args: Record<string, unknown>; ok: boolean; detail: string };
+// "result" messages show what was just saved, inline in the conversation.
+type ChatMessage = {
+  role: "user" | "agent" | "result";
+  text: string;
+  trace?: string[];
+  spoken?: boolean;
+  items?: SavedItem[];
+};
 
 // Voice is the default way to talk to the agent; the student's choice of
 // voice vs. typing is remembered per browser.
@@ -109,7 +118,66 @@ const STARTERS = [
   "Review my workspace and tell me what to prioritize.",
   "What is the most important thing to do this week?",
   "Help me get organized for my next application.",
+  "Help me set some goals for myself.",
 ];
+
+const WRAP_UP_TEXT = "Let's wrap up. What should we save from this conversation?";
+
+// Where a saved item also appears elsewhere in the app (optional shortcut).
+const ALSO_IN: Partial<Record<AgentToolName, { tab: string; label: string }>> = {
+  create_goal: { tab: "action-plan", label: "Action Plan" },
+  create_note: { tab: "timeline", label: "Timeline" },
+};
+
+/** Inline confirmation of what was just saved — full content, right in the chat. */
+function SavedCard({ items }: { items: SavedItem[] }) {
+  const anyOk = items.some((item) => item.ok);
+  return (
+    <div className="w-full rounded-2xl border border-[#6f9e6f]/40 bg-[color:var(--almanac-paper)] p-3.5">
+      <p
+        className={[
+          "flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.16em]",
+          anyOk ? "text-[#4f7f4f]" : "text-[#c4697a]",
+        ].join(" ")}
+      >
+        {anyOk ? <Check size={12} /> : <AlertCircle size={12} />}
+        {anyOk ? "Added to your workspace" : "Not saved"}
+      </p>
+      <div className="mt-2.5 grid gap-3">
+        {items.map((item, i) => {
+          const known = isAgentToolName(item.tool);
+          const also = known ? ALSO_IN[item.tool as AgentToolName] : undefined;
+          return (
+            <div key={i}>
+              <p className="text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-[color:var(--almanac-ink-soft)]">
+                {known ? TOOL_META[item.tool as AgentToolName].label : item.tool}
+                {item.ok ? "" : " · not saved"}
+              </p>
+              {item.ok && known ? (
+                <ActionDetails args={item.args} footnote={null} tool={item.tool as AgentToolName} />
+              ) : (
+                <p className="mt-1 text-xs text-[#c4697a]">{item.detail}</p>
+              )}
+              {item.ok && also ? (
+                <button
+                  className="mt-1.5 text-xs font-medium text-[color:var(--almanac-ink-soft)] underline-offset-2 hover:text-[color:var(--almanac-ink)] hover:underline"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent("cultvr:navigate-tab", { detail: { tab: also.tab } }),
+                    )
+                  }
+                  type="button"
+                >
+                  Also in your {also.label} →
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function timeAgo(iso: string) {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
@@ -129,12 +197,18 @@ export function AgentPanel({
   preview = false,
   active = true,
   initialProfileEmpty = false,
+  wrapUpSignal = 0,
+  onUnsavedChange,
   onAttentionChange,
 }: {
   /** False while the panel is hidden (e.g. dock closed) — ends voice mode. */
   active?: boolean;
   /** Start with the blank-profile welcome showing (previews/tests). */
   initialProfileEmpty?: boolean;
+  /** Increment to ask the agent to wrap up and propose what to save. */
+  wrapUpSignal?: number;
+  /** Reports whether the conversation has progress that hasn't been saved. */
+  onUnsavedChange?: (unsaved: boolean) => void;
   initialMessages?: ChatMessage[];
   initialProposals?: Proposal[];
   initialInsights?: AgentInsight[];
@@ -162,6 +236,7 @@ export function AgentPanel({
   const [setupSkipped, setSetupSkipped] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [lastWrapUpAt, setLastWrapUpAt] = useState(0);
 
   const loadState = useCallback(async (): Promise<{ profileEmpty?: boolean } | null> => {
     if (preview) return null;
@@ -202,12 +277,15 @@ export function AgentPanel({
     onAttentionChange?.(insights.length + proposals.length);
   }, [insights.length, proposals.length, onAttentionChange]);
 
+  // Keep the newest message in view, whether the chat box or the page scrolls.
+  const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    if (!messages.length && !thinking && !proposals.length) return;
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages, thinking, proposals.length]);
 
   const send = useCallback(
-    async (text: string, opts?: { voice?: boolean }): Promise<string | null> => {
+    async (text: string, opts?: { voice?: boolean; wrapUp?: boolean }): Promise<string | null> => {
       const trimmed = text.trim();
       if (!trimmed || thinking || preview) return null;
       setError(null);
@@ -225,10 +303,13 @@ export function AgentPanel({
           body: JSON.stringify({
             messages: nextMessages.map((m) => ({
               role: m.role === "agent" ? "assistant" : "user",
-              content: m.text,
+              // Tell the agent what was already saved so it never re-proposes it.
+              content:
+                m.role === "result" ? `(I approved these and they're saved: ${m.text})` : m.text,
             })),
             voice: Boolean(opts?.voice),
             onboarding,
+            wrapUp: Boolean(opts?.wrapUp),
           }),
         });
         const data = await res.json();
@@ -317,6 +398,23 @@ export function AgentPanel({
         if (!res.ok || data.error) throw new Error(data.error || "Could not apply the action.");
         const doneIds = new Set(actions.map((a) => a.id));
         setProposals((cur) => cur.filter((p) => !doneIds.has(p.id)));
+        // Show exactly what was saved, right in the conversation.
+        const saved = (data.results ?? []) as Array<{ tool: string; ok: boolean; detail: string }>;
+        if (saved.length) {
+          setMessages((cur) => [
+            ...cur,
+            {
+              role: "result",
+              text: saved.map((r) => r.detail).join("; "),
+              items: saved.map((r, i) => ({
+                tool: r.tool,
+                args: actions[i]?.args ?? {},
+                ok: r.ok,
+                detail: r.detail,
+              })),
+            },
+          ]);
+        }
         if (data.logged) {
           await loadState();
         } else {
@@ -396,6 +494,32 @@ export function AgentPanel({
   const fresh = messages.length === 0 && proposals.length === 0;
   const showSetup = fresh && profileEmpty && !setupSkipped && !onboarding;
 
+  // Conversation progress since the last wrap-up, for "save progress".
+  const userTurnsSinceWrapUp = messages
+    .slice(lastWrapUpAt)
+    .filter((m) => m.role === "user").length;
+  const hasProgress = userTurnsSinceWrapUp >= 1;
+  const unsaved = proposals.length > 0 || userTurnsSinceWrapUp >= 2;
+
+  function wrapUp() {
+    if (thinking || preview) return;
+    setLastWrapUpAt(messages.length + 1);
+    void send(WRAP_UP_TEXT, { wrapUp: true });
+  }
+
+  useEffect(() => {
+    onUnsavedChange?.(unsaved);
+  }, [unsaved, onUnsavedChange]);
+
+  // The dock asks for a wrap-up when the student closes it with unsaved work.
+  const wrapUpRef = useRef(wrapUp);
+  useEffect(() => {
+    wrapUpRef.current = wrapUp;
+  });
+  useEffect(() => {
+    if (wrapUpSignal) wrapUpRef.current();
+  }, [wrapUpSignal]);
+
   function startTalkThrough() {
     setOnboarding(true);
     setMessages([{ role: "agent", text: SETUP_OPENER }]);
@@ -428,7 +552,12 @@ export function AgentPanel({
   }
 
   return (
-    <section className={["flex h-full flex-col gap-3", compact ? "" : "min-h-[70vh]"].join(" ")}>
+    <section
+      className={[
+        "flex min-h-0 flex-1 flex-col gap-3",
+        compact ? "" : "min-h-[70vh] lg:min-h-0",
+      ].join(" ")}
+    >
       {!compact && (
         <header className="flex items-start gap-3">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]">
@@ -447,7 +576,7 @@ export function AgentPanel({
 
       <div
         ref={scrollRef}
-        className="flex-1 space-y-3 overflow-y-auto rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
       >
         {showSetup && (
           <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-4">
@@ -561,7 +690,9 @@ export function AgentPanel({
             </div>
           </div>
         ) : (
-          messages.map((m, i) => (
+          messages.map((m, i) => m.role === "result" ? (
+            <SavedCard items={m.items ?? []} key={i} />
+          ) : (
             <div className={m.role === "user" ? "flex justify-end" : "flex flex-col items-start gap-1"} key={i}>
               {m.role === "agent" && m.trace?.length ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -660,6 +791,7 @@ export function AgentPanel({
             </div>
           </div>
         )}
+        <div aria-hidden className="scroll-mb-32 lg:scroll-mb-2" ref={endRef} />
       </div>
 
       {setupNeeded && (
@@ -667,6 +799,22 @@ export function AgentPanel({
           Agent history and insights turn on once the latest database schema is applied.
         </p>
       )}
+      {/* Input area: pinned to the bottom of the screen on phones (where the
+          page scrolls); in place on desktop (where the chat box scrolls). */}
+      <div className="sticky bottom-0 z-10 -mx-2 grid gap-2 bg-[color:var(--almanac-paper)] px-2 pb-2 pt-1 lg:static lg:mx-0 lg:bg-transparent lg:p-0">
+      {hasProgress && !thinking && !preview ? (
+        <div className="flex justify-end">
+          <button
+            className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-1 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+            onClick={wrapUp}
+            title="Review everything from this conversation that can be saved to your profile"
+            type="button"
+          >
+            <BookmarkCheck size={13} />
+            Wrap up &amp; save progress
+          </button>
+        </div>
+      ) : null}
       {error && <p className="text-xs text-[#c4697a]">{error}</p>}
       {voice.notice && !voiceOn && (
         <p className="text-xs text-[color:var(--almanac-ink-soft)]">{voice.notice}</p>
@@ -794,6 +942,7 @@ export function AgentPanel({
         </button>
       </form>
       )}
+      </div>
 
       {importOpen && (
         <ResumeImportModal existingActivities={[]} existingAwards={[]} onClose={handleImportClose} />
