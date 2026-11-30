@@ -50,6 +50,22 @@ const SETUP_SKIPPED_KEY = "cultvr-profile-setup-skipped";
 const SETUP_OPENER =
   "Let's build your profile together. To start, what grade are you in, and what's one activity you spend the most time on?";
 
+// Said out loud the moment the student taps Talk, so the agent speaks first.
+const GREETINGS = [
+  "Hi! I'm here to help with whatever you're working on. What's on your mind today?",
+  "Hey, good to hear from you. What would you like to work on today?",
+  "Hi there! What's one thing you'd like to make progress on today?",
+];
+const RESUME_OPENER = "I'm listening. Want to pick up where we left off, or talk about something new?";
+
+function voiceOpener(hasConversation: boolean, pending: number) {
+  if (pending > 0) {
+    return `Welcome back. You have ${pending === 1 ? "a suggestion" : `${pending} suggestions`} waiting for your approval. Want to go over ${pending === 1 ? "it" : "them"}, or talk about something else?`;
+  }
+  if (hasConversation) return RESUME_OPENER;
+  return GREETINGS[Math.floor(Math.random() * GREETINGS.length)];
+}
+
 function SetupOption({
   title,
   detail,
@@ -285,6 +301,13 @@ export function AgentPanel({
     endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages, thinking, proposals.length]);
 
+  // `send` runs before `execute` is defined, and needs the latest cards.
+  const proposalsRef = useRef(proposals);
+  const executeRef = useRef<((actions: Proposal[], busyKey: string) => Promise<void>) | null>(null);
+  useEffect(() => {
+    proposalsRef.current = proposals;
+  });
+
   const send = useCallback(
     async (text: string, opts?: { voice?: boolean; wrapUp?: boolean }): Promise<string | null> => {
       const trimmed = text.trim();
@@ -309,6 +332,10 @@ export function AgentPanel({
                 m.role === "result" ? `(I approved these and they're saved: ${m.text})` : m.text,
             })),
             voice: Boolean(opts?.voice),
+            pending: proposalsRef.current.slice(0, 20).map((p) => ({
+              id: p.id,
+              summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
+            })),
             onboarding,
             wrapUp: Boolean(opts?.wrapUp),
           }),
@@ -329,6 +356,10 @@ export function AgentPanel({
             )
           : [];
         if (incoming.length) setProposals((cur) => [...cur, ...incoming]);
+        // The student asked (by voice or text) to save specific cards.
+        const approveIds = new Set(Array.isArray(data.approveIds) ? (data.approveIds as string[]) : []);
+        const toApprove = proposalsRef.current.filter((p) => approveIds.has(p.id));
+        if (toApprove.length) void executeRef.current?.(toApprove, "all");
         return (data.message as string) || null;
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong.");
@@ -447,6 +478,10 @@ export function AgentPanel({
     [router, loadState, preview],
   );
 
+  useEffect(() => {
+    executeRef.current = execute;
+  });
+
   const dismissProposal = useCallback(
     (proposal: Proposal) => {
       setProposals((cur) => cur.filter((p) => p.id !== proposal.id));
@@ -520,6 +555,20 @@ export function AgentPanel({
   useEffect(() => {
     if (wrapUpSignal) wrapUpRef.current();
   }, [wrapUpSignal]);
+
+  /** Start voice mode with the agent speaking first, then listening. */
+  function startVoice() {
+    // Blank profile: open with the first profile-setup question instead.
+    if (messages.length === 0 && profileEmpty && !setupSkipped && !onboarding) {
+      setOnboarding(true);
+      setMessages([{ role: "agent", text: SETUP_OPENER }]);
+      void voice.start(SETUP_OPENER);
+      return;
+    }
+    const opener = voiceOpener(messages.some((m) => m.role === "user"), proposals.length);
+    setMessages((cur) => [...cur, { role: "agent", text: opener }]);
+    void voice.start(opener);
+  }
 
   function startTalkThrough() {
     setOnboarding(true);
@@ -848,10 +897,10 @@ export function AgentPanel({
             {voice.phase === "speaking" && (
               <button
                 className="rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
-                onClick={voice.interrupt}
+                onClick={() => voice.interrupt()}
                 type="button"
               >
-                Interrupt
+                Interrupt · or just start talking
               </button>
             )}
           </span>
@@ -869,7 +918,7 @@ export function AgentPanel({
                 ? "bg-[#c4697a] text-white hover:opacity-90"
                 : "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] shadow-[0_8px_24px_rgba(31,36,51,0.25)] hover:opacity-90",
             ].join(" ")}
-            onClick={voiceOn ? stopVoice : () => void voice.start()}
+            onClick={voiceOn ? stopVoice : startVoice}
             title={voiceOn ? "End voice conversation" : "Tap to talk"}
             type="button"
           >
@@ -912,7 +961,7 @@ export function AgentPanel({
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
             onClick={() => {
               switchInputMode("voice");
-              void voice.start();
+              startVoice();
             }}
             title="Switch to voice"
             type="button"

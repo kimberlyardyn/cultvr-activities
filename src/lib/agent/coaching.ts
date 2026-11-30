@@ -10,6 +10,11 @@ export const ADAPTIVE_COACHING_RULES = `How much to lead (read the student on ea
 - If the student explicitly asks you to decide ("just tell me what to do"), lead with a plan: propose the specific next step and say why.
 - Always frame suggestions as offers with a reason, never commands, and always leave an easy out. De-escalate the moment the student re-engages with a real answer.`;
 
+/** Language rule for every coach surface: English unless the student chooses otherwise. */
+export const LANGUAGE_RULES = `Language:
+- Speak English by default. Never guess or offer a specific other language based on the student's name, location, or background, and don't list language options unprompted.
+- If the student asks for another language, or clearly writes or speaks to you in one, switch to that language and keep using it until they ask to change.`;
+
 /** Extra instructions when the agent is running a guided session. */
 export function sessionModeInstructions(label: string, focus?: string) {
   return `
@@ -42,7 +47,12 @@ WRAP-UP: the student is finishing this conversation and wants to save its progre
 - profile basics they shared (grade, location, current focus) → update_profile
 - next steps they committed to → create_task
 - key insights, essay ideas, or a plan you worked out together → one create_note that summarizes them clearly
-Propose them all in this turn (up to 10). In your reply, say briefly that here's what you covered that they can save, and that they can preview each item and approve all of it or just some. If there's nothing new worth saving, say so warmly and don't propose anything.`;
+
+Rules for the wrap-up:
+- Every item you offer to save MUST be a proposal card (a tool call) in this turn. Never list possible saves as text, and never ask which ones to create first — create the cards and let the student choose.
+- If the conversation was light, still propose the 1-3 most useful things, e.g. a goal they hinted at, or one create_note capturing what they explored and what to try next. The student can dismiss any card. Only if the conversation had no real content at all (e.g. just a greeting) say so warmly and propose nothing.
+- Only propose update_profile with details the student actually told you.
+- Propose them all in this turn (up to 10). Keep your reply to 1-2 short sentences and don't repeat the items (the cards show them): say these are the things from this conversation they can save, and that they can tap to approve each one, approve all, or just tell you which ones to save.`;
 
 /** The profile is empty but the student hasn't started setup. */
 export const EMPTY_PROFILE_HINT = `

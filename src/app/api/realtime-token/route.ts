@@ -7,7 +7,7 @@ import {
   buildStudentSessionContext,
   createPersonalizedSessionPlan,
 } from "@/lib/student-context";
-import { ADAPTIVE_COACHING_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
+import { ADAPTIVE_COACHING_RULES, LANGUAGE_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
 import { createClient } from "@/lib/supabase/server";
 import type { PersonalizedSessionPlan } from "@/lib/types";
 
@@ -67,6 +67,8 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
     instructions = buildRealtimeInstructions(plan, studentContext.adminInstructions);
     questionPlan = plan;
   }
+
+  instructions += `\n\n${LANGUAGE_RULES}`;
 
   if (sessionRequest.adaptiveCoach) {
     instructions += `\n\n${ADAPTIVE_COACHING_RULES}\n${VOICE_LADDER_NOTE}`;
