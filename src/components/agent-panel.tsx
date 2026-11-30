@@ -126,6 +126,7 @@ const WRAP_UP_TEXT = "Let's wrap up. What should we save from this conversation?
 // Where a saved item also appears elsewhere in the app (optional shortcut).
 const ALSO_IN: Partial<Record<AgentToolName, { tab: string; label: string }>> = {
   create_goal: { tab: "action-plan", label: "Action Plan" },
+  create_task: { tab: "action-plan", label: "Action Plan" },
   create_note: { tab: "timeline", label: "Timeline" },
 };
 
