@@ -1,7 +1,25 @@
 "use client";
 
-import { Download, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState, useTransition, type FormEvent } from "react";
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { CalendarPlus, Download, GripVertical, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useState, useTransition, type FormEvent, type ReactNode } from "react";
 
 import {
   createGoal,
@@ -61,7 +79,9 @@ const LEGACY_HORIZON: Record<string, Horizon> = {
   "1year": "year",
   longterm: "longterm",
 };
-type LegacyItem = { id: string; text: string; done: boolean };
+// The student's drag-and-drop order per section (saved in this browser).
+const ORDER_KEY = "cultvr-action-plan-order-v1";
+type LegacyItem ={ id: string; text: string; done: boolean };
 type LegacyStore = Record<string, Record<string, LegacyItem[]>>;
 
 // ── dates ────────────────────────────────────────────────────────────────────
@@ -179,18 +199,23 @@ export function ActionPlan({
   // Optimistic done/undone toggles, keyed by item, until the server catches up.
   const [overrides, setOverrides] = useState<Record<string, { from: boolean; to: boolean }>>({});
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [order, setOrder] = useState<Partial<Record<Horizon, string[]>>>({});
   const [, startTransition] = useTransition();
 
   useEffect(() => {
     let stored: LegacyStore = {};
+    let savedOrder: Partial<Record<Horizon, string[]>> = {};
     try {
       stored = parseLegacy(localStorage.getItem(LEGACY_KEY));
+      const raw = JSON.parse(localStorage.getItem(ORDER_KEY) ?? "{}");
+      if (raw && typeof raw === "object") savedOrder = raw;
     } catch {
-      stored = {};
+      // ignore unreadable storage
     }
     // Hydrate items saved in browser storage after mount (SSR-safe).
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLegacy(stored);
+    setOrder(savedOrder);
   }, []);
 
   function make(kind: Kind, id: string, title: string, date: string | null, serverDone: boolean): PlanItem {
@@ -227,7 +252,34 @@ export function ActionPlan({
     ),
   ].filter((item) => !hidden.has(item.key));
 
-  const byHorizon = (h: Horizon) => items.filter((i) => i.horizon === h).sort(sortItems);
+  // Student's drag-and-drop order first; anything new follows in default order.
+  const byHorizon = (h: Horizon) => {
+    const saved = order[h] ?? [];
+    const rank = (i: PlanItem) => {
+      const idx = saved.indexOf(i.key);
+      return idx === -1 ? Number.POSITIVE_INFINITY : idx;
+    };
+    return items
+      .filter((i) => i.horizon === h)
+      .sort((a, b) => {
+        const ra = rank(a);
+        const rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        return sortItems(a, b);
+      });
+  };
+
+  function reorder(h: Horizon, keys: string[]) {
+    setOrder((prev) => {
+      const next = { ...prev, [h]: keys };
+      try {
+        localStorage.setItem(ORDER_KEY, JSON.stringify(next));
+      } catch {
+        // just won't persist
+      }
+      return next;
+    });
+  }
   const now = byHorizon("now");
 
   // ── timeline ──
@@ -387,44 +439,42 @@ export function ActionPlan({
               Current tasks, plus anything due this week
             </p>
           </div>
-          <ul className="mt-4 grid gap-2">
-            {now.map((item) => (
-              <PlanRow item={item} key={item.key} {...rowProps} />
-            ))}
-            {!now.length ? (
-              <li className="rounded-xl border border-dashed border-[color:var(--almanac-rule)] px-3 py-4 text-center text-sm text-[color:var(--almanac-ink-soft)]">
-                Nothing due right now. Add a task below, or ask the agent to help you plan your week.
-              </li>
-            ) : null}
-          </ul>
-          <AddForm kind="task" placeholder="Add a task…" />
+          <div className="mt-4">
+            {now.length ? (
+              <SortableList horizon="now" items={now} onReorder={reorder} rowProps={rowProps} />
+            ) : (
+              <p className="rounded-xl border border-dashed border-[color:var(--almanac-rule)] px-3 py-4 text-center text-sm text-[color:var(--almanac-ink-soft)]">
+                Nothing due right now. Add a task, or ask the agent to help you plan your week.
+              </p>
+            )}
+          </div>
+          <AddTask />
         </section>
 
         {/* 2. Targets, all visible at once */}
-        <section className="grid gap-4 md:grid-cols-3">
-          {COLUMNS.map((col) => {
-            const list = byHorizon(col.id);
-            return (
-              <div
-                className="flex flex-col rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
-                key={col.id}
-              >
-                <h2 className="font-serif text-2xl leading-tight">{col.title}</h2>
-                <p className="mt-0.5 text-xs text-[color:var(--almanac-ink-soft)]">{col.hint}</p>
-                <ul className="mt-3 grid gap-2">
-                  {list.map((item) => (
-                    <PlanRow compact item={item} key={item.key} {...rowProps} />
-                  ))}
-                  {!list.length ? (
-                    <li className="py-2 text-xs text-[color:var(--almanac-ink-soft)]">No targets yet.</li>
-                  ) : null}
-                </ul>
-                <div className="mt-auto">
-                  <AddForm defaultMonth={defaultMonth(col.monthsAhead)} kind="target" placeholder="Add a target…" />
+        <section>
+          <div className="grid gap-4 md:grid-cols-3">
+            {COLUMNS.map((col) => {
+              const list = byHorizon(col.id);
+              return (
+                <div
+                  className="flex flex-col rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
+                  key={col.id}
+                >
+                  <h2 className="font-serif text-2xl leading-tight">{col.title}</h2>
+                  <p className="mt-0.5 text-xs text-[color:var(--almanac-ink-soft)]">{col.hint}</p>
+                  <div className="mt-3">
+                    {list.length ? (
+                      <SortableList compact horizon={col.id} items={list} onReorder={reorder} rowProps={rowProps} />
+                    ) : (
+                      <p className="py-2 text-xs text-[color:var(--almanac-ink-soft)]">No targets yet.</p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+          <AddTarget />
         </section>
 
         {/* 3. Timeline */}
@@ -485,14 +535,29 @@ function PlanRow({
   const meta = KIND_META[item.kind];
   const when = dateLabel(item);
   const overdue = !item.done && when.toLowerCase().includes("overdue");
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: item.key });
   return (
     <li
       className={[
-        "flex items-start gap-2.5 rounded-xl border border-[color:var(--almanac-rule)] px-3 py-2.5",
+        "relative flex items-start gap-2 rounded-xl border border-[color:var(--almanac-rule)] py-2.5 pl-1 pr-3",
         compact ? "bg-[color:var(--almanac-paper)]" : "bg-[color:var(--almanac-paper-deep)]",
-        item.done ? "opacity-55" : "",
+        isDragging ? "z-10 shadow-[0_10px_24px_rgba(31,36,51,0.18)]" : "",
+        item.done && !isDragging ? "opacity-55" : "",
       ].join(" ")}
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
     >
+      <button
+        aria-label={`Drag to reorder: ${item.title}`}
+        className="-my-1 shrink-0 cursor-grab touch-none self-stretch rounded-md px-0.5 text-[color:var(--almanac-ink-soft)] opacity-60 transition hover:bg-black/[0.04] hover:opacity-100 active:cursor-grabbing"
+        ref={setActivatorNodeRef}
+        type="button"
+        {...attributes}
+        {...listeners}
+      >
+        <GripVertical size={14} />
+      </button>
       {item.kind === "challenge" ? (
         <span className="mt-1 size-3.5 shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
       ) : (
@@ -614,64 +679,322 @@ function TimelineRow({
   );
 }
 
-function AddForm({
-  kind,
-  placeholder,
-  defaultMonth: initialMonth = "",
-}: {
-  kind: "task" | "target";
-  placeholder: string;
-  defaultMonth?: string;
-}) {
-  const [title, setTitle] = useState("");
-  const [date, setDate] = useState(kind === "target" ? initialMonth : "");
-  const [pending, startTransition] = useTransition();
+type RowProps = Omit<Parameters<typeof PlanRow>[0], "item" | "compact">;
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const text = title.trim();
-    if (text.length < 2 || pending) return;
-    const fd = new FormData();
-    fd.set("title", text);
-    if (kind === "task" && date) fd.set("due_date", date);
-    if (kind === "target" && date) fd.set("target_date", endOfMonth(date));
+/** A drag-to-reorder list; scrolls once it holds more than five items. */
+function SortableList({
+  horizon,
+  items,
+  compact = false,
+  onReorder,
+  rowProps,
+}: {
+  horizon: Horizon;
+  items: PlanItem[];
+  compact?: boolean;
+  onReorder: (h: Horizon, keys: string[]) => void;
+  rowProps: RowProps;
+}) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const keys = items.map((i) => i.key);
+
+  function onDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const from = keys.indexOf(String(active.id));
+    const to = keys.indexOf(String(over.id));
+    if (from === -1 || to === -1) return;
+    onReorder(horizon, arrayMove(keys, from, to));
+  }
+
+  return (
+    <DndContext
+      collisionDetection={closestCenter}
+      id={`plan-${horizon}`}
+      modifiers={[restrictToVerticalAxis]}
+      onDragEnd={onDragEnd}
+      sensors={sensors}
+    >
+      <SortableContext items={keys} strategy={verticalListSortingStrategy}>
+        <ul
+          className={[
+            "grid gap-2",
+            items.length > 5 ? "max-h-[21rem] overflow-y-auto overscroll-contain pr-1" : "",
+          ].join(" ")}
+        >
+          {items.map((item) => (
+            <PlanRow compact={compact} item={item} key={item.key} {...rowProps} />
+          ))}
+        </ul>
+      </SortableContext>
+      {items.length > 5 ? (
+        <p className="mt-1.5 text-[0.68rem] text-[color:var(--almanac-ink-soft)]">
+          {items.length} items · scroll to see all
+        </p>
+      ) : null}
+    </DndContext>
+  );
+}
+
+const inputClass =
+  "h-10 w-full rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 text-sm outline-none placeholder:text-[color:var(--almanac-ink-soft)] focus:border-[color:var(--almanac-olive)]";
+
+function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-full border border-[color:var(--almanac-rule)] px-4 text-sm font-medium transition hover:bg-black/[0.04]"
+      onClick={onClick}
+      type="button"
+    >
+      <Plus size={14} />
+      {label}
+    </button>
+  );
+}
+
+function AddPanel({
+  children,
+  onCancel,
+  onSubmit,
+  pending,
+  canSave,
+  saveLabel,
+}: {
+  children: ReactNode;
+  onCancel: () => void;
+  onSubmit: () => void;
+  pending: boolean;
+  canSave: boolean;
+  saveLabel: string;
+}) {
+  return (
+    <form
+      className="mt-3 grid gap-3 rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-3.5"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        if (canSave && !pending) onSubmit();
+      }}
+    >
+      {children}
+      <div className="flex gap-2">
+        <button
+          className="inline-flex h-9 items-center gap-1 rounded-lg bg-[color:var(--almanac-ink)] px-4 text-sm font-medium text-[color:var(--almanac-paper)] transition hover:opacity-90 disabled:opacity-50"
+          disabled={pending || !canSave}
+          type="submit"
+        >
+          {saveLabel}
+        </button>
+        <button
+          className="h-9 rounded-lg px-3 text-sm text-[color:var(--almanac-ink-soft)] transition hover:bg-black/[0.04]"
+          onClick={onCancel}
+          type="button"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function OptionalDate({
+  label,
+  type,
+  value,
+  onChange,
+  min,
+  max,
+  hint,
+}: {
+  label: string;
+  type: "date" | "month";
+  value: string | null;
+  onChange: (v: string | null) => void;
+  min?: string;
+  max?: string;
+  hint?: string;
+}) {
+  if (value === null) {
+    return (
+      <button
+        className="inline-flex items-center gap-1.5 justify-self-start text-sm font-medium text-[color:var(--almanac-ink)] underline-offset-2 hover:underline"
+        onClick={() => onChange("")}
+        type="button"
+      >
+        <CalendarPlus size={14} />
+        {label}
+        {hint ? <span className="font-normal text-[color:var(--almanac-ink-soft)]">· {hint}</span> : null}
+      </button>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        aria-label={label}
+        autoFocus
+        className={`${inputClass} max-w-[12rem]`}
+        max={max}
+        min={min}
+        onChange={(e) => onChange(e.target.value)}
+        type={type}
+        value={value}
+      />
+      <button
+        aria-label="Remove date"
+        className="rounded-full p-1.5 text-[color:var(--almanac-ink-soft)] transition hover:bg-black/[0.05]"
+        onClick={() => onChange(null)}
+        type="button"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
+
+function useAdder(kind: "task" | "target") {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [pending, startTransition] = useTransition();
+  function close() {
+    setOpen(false);
+    setTitle("");
+  }
+  function save(fd: FormData, after: () => void) {
+    fd.set("title", title.trim());
     startTransition(async () => {
       try {
         await (kind === "task" ? createTask(fd) : createGoal(fd));
-        setTitle("");
         toast.success(kind === "task" ? "Task added." : "Target added.");
+        close();
+        after();
       } catch {
         toast.error("Couldn't add that. Please try again.");
       }
     });
   }
+  return { open, setOpen, title, setTitle, pending, close, save, canSave: title.trim().length >= 2 };
+}
+
+function AddTask() {
+  const a = useAdder("task");
+  const [date, setDate] = useState<string | null>(null);
+  if (!a.open) return <AddButton label="Add task" onClick={() => a.setOpen(true)} />;
+  return (
+    <AddPanel
+      canSave={a.canSave}
+      onCancel={() => {
+        a.close();
+        setDate(null);
+      }}
+      onSubmit={() => {
+        const fd = new FormData();
+        if (date) fd.set("due_date", date);
+        a.save(fd, () => setDate(null));
+      }}
+      pending={a.pending}
+      saveLabel="Add task"
+    >
+      <input
+        aria-label="Task"
+        autoFocus
+        className={inputClass}
+        maxLength={160}
+        onChange={(e) => a.setTitle(e.target.value)}
+        placeholder="What do you need to do?"
+        value={a.title}
+      />
+      <OptionalDate label="Add due date" onChange={setDate} type="date" value={date} />
+    </AddPanel>
+  );
+}
+
+const HORIZON_CHOICES: Array<{ id: Exclude<Horizon, "now">; label: string }> = [
+  { id: "monthly", label: "Monthly" },
+  { id: "year", label: "1-year" },
+  { id: "longterm", label: "Long-term" },
+];
+
+/** Month range that keeps a target in the section the student picked. */
+function monthRange(h: Exclude<Horizon, "now">) {
+  const t = startOfToday();
+  const m = (n: number) => monthKey(new Date(t.getFullYear(), t.getMonth() + n, 1));
+  if (h === "monthly") return { min: m(0), max: m(1) };
+  if (h === "year") return { min: m(2), max: m(11) };
+  return { min: m(12), max: undefined };
+}
+
+function AddTarget() {
+  const a = useAdder("target");
+  const [horizon, setHorizon] = useState<Exclude<Horizon, "now">>("monthly");
+  const [month, setMonth] = useState<string | null>(null);
+  if (!a.open) return <AddButton label="Add target" onClick={() => a.setOpen(true)} />;
+
+  const range = monthRange(horizon);
+  const fallback = horizon === "longterm" ? null : defaultMonth(horizon === "monthly" ? 1 : 6);
+  const inRange = (v: string) => v >= range.min && (!range.max || v <= range.max);
 
   return (
-    <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={submit}>
+    <AddPanel
+      canSave={a.canSave}
+      onCancel={() => {
+        a.close();
+        setMonth(null);
+      }}
+      onSubmit={() => {
+        const fd = new FormData();
+        // Monthly and 1-year targets need a month to land in the right section.
+        const chosen = month && inRange(month) ? month : fallback;
+        if (chosen) fd.set("target_date", endOfMonth(chosen));
+        a.save(fd, () => setMonth(null));
+      }}
+      pending={a.pending}
+      saveLabel="Add target"
+    >
       <input
-        aria-label={placeholder.replace("…", "")}
-        className="h-9 min-w-[8rem] flex-1 rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 text-sm outline-none placeholder:text-[color:var(--almanac-ink-soft)] focus:border-[color:var(--almanac-olive)]"
+        aria-label="Target"
+        autoFocus
+        className={inputClass}
         maxLength={160}
-        onChange={(e) => setTitle(e.target.value)}
-        placeholder={placeholder}
-        value={title}
+        onChange={(e) => a.setTitle(e.target.value)}
+        placeholder="What do you want to achieve?"
+        value={a.title}
       />
-      <input
-        aria-label={kind === "task" ? "Due date (optional)" : "Target month"}
-        className="h-9 rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-2 text-xs text-[color:var(--almanac-ink)] outline-none focus:border-[color:var(--almanac-olive)]"
-        onChange={(e) => setDate(e.target.value)}
-        title={kind === "task" ? "Due date (optional)" : "Target month"}
-        type={kind === "task" ? "date" : "month"}
-        value={date}
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Timeframe">
+        {HORIZON_CHOICES.map((c) => (
+          <button
+            aria-checked={horizon === c.id}
+            className={[
+              "h-8 rounded-full border px-3.5 text-sm transition",
+              horizon === c.id
+                ? "border-[color:var(--almanac-ink)] bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]"
+                : "border-[color:var(--almanac-rule)] hover:bg-black/[0.04]",
+            ].join(" ")}
+            key={c.id}
+            onClick={() => {
+              setHorizon(c.id);
+              setMonth((m) => (m === null ? null : ""));
+            }}
+            role="radio"
+            type="button"
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+      <OptionalDate
+        hint={fallback ? `otherwise ${monthLabel(fallback)}` : "optional"}
+        label="Add target month"
+        max={range.max}
+        min={range.min}
+        onChange={setMonth}
+        type="month"
+        value={month}
       />
-      <button
-        className="inline-flex h-9 items-center gap-1 rounded-lg bg-[color:var(--almanac-ink)] px-3 text-xs font-medium text-[color:var(--almanac-paper)] transition hover:opacity-90 disabled:opacity-50"
-        disabled={pending || title.trim().length < 2}
-        type="submit"
-      >
-        <Plus size={13} />
-        Add
-      </button>
-    </form>
+    </AddPanel>
   );
 }
