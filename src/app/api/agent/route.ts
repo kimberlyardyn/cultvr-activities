@@ -6,6 +6,7 @@ import {
   ADAPTIVE_COACHING_RULES,
   EMPTY_PROFILE_HINT,
   PROFILE_SETUP_INSTRUCTIONS,
+  WRAP_UP_INSTRUCTIONS,
   sessionModeInstructions,
 } from "@/lib/agent/coaching";
 import { AGENT_TOOLS, isAgentToolName } from "@/lib/agent/tools";
@@ -36,6 +37,8 @@ const requestSchema = z.object({
   // Guided Session mode: the session's label and its coaching script/focus.
   // Student chose "talk it through" to build an empty profile.
   onboarding: z.boolean().optional(),
+  // Student pressed "Wrap up & save progress" (or is closing with unsaved progress).
+  wrapUp: z.boolean().optional(),
   session: z
     .object({
       label: z.string().min(1).max(160),
@@ -64,7 +67,10 @@ ${ADAPTIVE_COACHING_RULES}
 
 Rules:
 - Never claim an action is done. Proposal tools only create cards awaiting the student's approval.
-- Propose at most 3 actions in a turn, and never duplicate something that already exists.
+- Propose at most 3 actions in a turn (except when wrapping up), and never duplicate something that already exists or that the student already approved in this chat.
+- Everything you propose appears right here in this chat as a card the student can preview and approve, and once approved it shows up here too. Never tell them to go find it elsewhere in the app or to "check your workspace"; say it's right below.
+- When you ask what they would like to work on, offer a short menu that includes goal setting, e.g. college applications, activities, essays, setting goals for yourself, or something else.
+- When the student signals they are done (thanks, bye, that's all), before saying goodbye ask whether they'd like to save what you covered. If they say yes, propose every concrete thing worth keeping from the conversation that isn't already saved.
 - If you lack the context to be specific, search first; if it's still missing, ask instead of inventing details.
 - Keep your written reply warm, concrete, and under about 140 words: briefly say what you found and what you are proposing. The proposal cards carry the details.`;
 
@@ -164,6 +170,7 @@ export async function POST(request: Request) {
           (parsed.data.session
             ? sessionModeInstructions(parsed.data.session.label, parsed.data.session.focus)
             : "") +
+          (parsed.data.wrapUp ? WRAP_UP_INSTRUCTIONS : "") +
           (parsed.data.onboarding
             ? PROFILE_SETUP_INSTRUCTIONS
             : profileEmpty && !parsed.data.session
@@ -208,7 +215,7 @@ export async function POST(request: Request) {
             : "Workspace search is unavailable right now.";
       } else if (isAgentToolName(item.name)) {
         const key = `${item.name}:${JSON.stringify(args)}`;
-        if (!seen.has(key) && proposals.length < 5) {
+        if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
           seen.add(key);
           proposals.push({
             id: item.call_id ?? item.id ?? crypto.randomUUID(),

@@ -84,7 +84,16 @@ function detailRows(tool: AgentToolName, args: Record<string, unknown>) {
   return rows;
 }
 
-function ProposalDetails({ tool, args }: { tool: AgentToolName; args: Record<string, unknown> }) {
+/** Everything an action writes, shown before approval (preview) and after (saved). */
+export function ActionDetails({
+  tool,
+  args,
+  footnote = "This is exactly what will be saved if you approve.",
+}: {
+  tool: AgentToolName;
+  args: Record<string, unknown>;
+  footnote?: string | null;
+}) {
   const rows = detailRows(tool, args);
   return (
     <dl className="mt-2.5 grid gap-2 rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-3">
@@ -105,9 +114,9 @@ function ProposalDetails({ tool, args }: { tool: AgentToolName; args: Record<str
           </dd>
         </div>
       ))}
-      <p className="text-[0.68rem] text-[color:var(--almanac-ink-soft)]">
-        This is exactly what will be saved if you approve.
-      </p>
+      {footnote ? (
+        <p className="text-[0.68rem] text-[color:var(--almanac-ink-soft)]">{footnote}</p>
+      ) : null}
     </dl>
   );
 }
@@ -212,7 +221,7 @@ export function ProposalCards({
                 </button>
               </div>
             </div>
-            {open.has(p.id) && <ProposalDetails args={p.args} tool={p.tool} />}
+            {open.has(p.id) && <ActionDetails args={p.args} tool={p.tool} />}
           </div>
         ))}
       </div>
