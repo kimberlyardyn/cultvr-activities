@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   ADAPTIVE_COACHING_RULES,
+  LANGUAGE_RULES,
   EMPTY_PROFILE_HINT,
   PROFILE_SETUP_INSTRUCTIONS,
   WRAP_UP_INSTRUCTIONS,
@@ -39,6 +40,12 @@ const requestSchema = z.object({
   onboarding: z.boolean().optional(),
   // Student pressed "Wrap up & save progress" (or is closing with unsaved progress).
   wrapUp: z.boolean().optional(),
+  // Proposal cards on screen awaiting approval, so the student can approve
+  // them by voice ("save the goal and the note").
+  pending: z
+    .array(z.object({ id: z.string().min(1).max(200), summary: z.string().max(400) }))
+    .max(20)
+    .optional(),
   session: z
     .object({
       label: z.string().min(1).max(160),
@@ -52,7 +59,7 @@ const VOICE_ADDENDUM = `
 VOICE MODE: the student is talking to you out loud and your reply will be spoken aloud.
 - Reply in 1-3 short, natural spoken sentences (under about 60 words). It is a conversation, not a report.
 - No lists, markdown, symbols, links, or reading out dates digit by digit.
-- If you propose actions, do not read the details out; say something like "I've put a couple of suggestions on your screen — take a look." The cards carry the details.
+- If you propose actions, do not read the details out; say something like "I've put a couple of suggestions on your screen — tap to save them, or just tell me which ones." The cards carry the details.
 - End with one easy question or invitation so the student knows it's their turn.`;
 
 const SYSTEM_PROMPT = `You are the Cultvr Agent — a proactive college-coaching agent that works alongside a high school student inside their Cultvr workspace.
@@ -65,6 +72,8 @@ You can see a summary of the student's workspace (profile, activities, awards, g
 
 ${ADAPTIVE_COACHING_RULES}
 
+${LANGUAGE_RULES}
+
 Rules:
 - Never claim an action is done. Proposal tools only create cards awaiting the student's approval.
 - Propose at most 3 actions in a turn (except when wrapping up), and never duplicate something that already exists or that the student already approved in this chat.
@@ -73,6 +82,43 @@ Rules:
 - When the student signals they are done (thanks, bye, that's all), before saying goodbye ask whether they'd like to save what you covered. If they say yes, propose every concrete thing worth keeping from the conversation that isn't already saved.
 - If you lack the context to be specific, search first; if it's still missing, ask instead of inventing details.
 - Keep your written reply warm, concrete, and under about 140 words: briefly say what you found and what you are proposing. The proposal cards carry the details.`;
+
+// Handled here, not by the execute route: the client approves these cards
+// because the student explicitly asked for them to be saved.
+const APPROVE_PENDING_TOOL = {
+  type: "function",
+  name: "approve_pending_proposals",
+  description:
+    "Save proposal cards that are already on screen awaiting approval, because the student explicitly asked you to (e.g. 'save the goal and the note', 'yes, save all of them'). Only use ids from the pending list. Never call this without a clear request from the student.",
+  parameters: {
+    type: "object",
+    properties: {
+      ids: {
+        type: "array",
+        items: { type: "string" },
+        description: "Ids of the pending cards the student asked to save.",
+      },
+    },
+    required: ["ids"],
+    additionalProperties: false,
+  },
+  strict: true,
+} as const;
+
+/** The model's final reply text. If it wrote more than one draft in a single
+ *  response, keep only the last one instead of joining them together. */
+function replyText(response: OpenAI.Responses.Response) {
+  let text = "";
+  for (const item of response.output ?? []) {
+    if (item.type !== "message") continue;
+    const part = item.content
+      .map((c) => (c.type === "output_text" ? c.text : ""))
+      .join("")
+      .trim();
+    if (part) text = part;
+  }
+  return text || (response.output_text ?? "").trim();
+}
 
 type Proposal = {
   id: string;
@@ -156,7 +202,15 @@ export async function POST(request: Request) {
     .join("\n");
 
   const openai = getOpenAI();
-  const tools = AGENT_TOOLS as unknown as OpenAI.Responses.Tool[];
+  const pending = parsed.data.pending ?? [];
+  const pendingIds = new Set(pending.map((p) => p.id));
+  const tools = [
+    ...(AGENT_TOOLS as unknown as OpenAI.Responses.Tool[]),
+    ...(pending.length ? [APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool] : []),
+  ];
+  const pendingBlock = pending.length
+    ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}`).join("\n")}`
+    : "";
 
   let response = await openai.responses.create({
     model: env.openaiModel,
@@ -186,7 +240,8 @@ export async function POST(request: Request) {
         content:
           `Student workspace context:\n${context}\n\n` +
           `Activities you can improve with update_activity (use the exact id in brackets):\n${editableIndex || "none yet"}\n\n` +
-          `Conversation so far:\n${conversation}`,
+          `Conversation so far:\n${conversation}` +
+          pendingBlock,
       },
     ],
   });
@@ -194,7 +249,8 @@ export async function POST(request: Request) {
   const proposals: Proposal[] = [];
   const seen = new Set<string>();
   const trace: string[] = [];
-  let message = response.output_text ?? "";
+  const approveIds: string[] = [];
+  let message = replyText(response);
 
   // Orchestration loop: execute read tools, collect write proposals, and feed
   // every tool result back until the model answers in plain text.
@@ -213,6 +269,12 @@ export async function POST(request: Request) {
           supabase && userId
             ? await searchWorkspace(supabase, userId, query)
             : "Workspace search is unavailable right now.";
+      } else if (item.name === "approve_pending_proposals") {
+        const ids = Array.isArray(args.ids) ? args.ids.filter((id): id is string => typeof id === "string") : [];
+        for (const id of ids) if (pendingIds.has(id) && !approveIds.includes(id)) approveIds.push(id);
+        output = approveIds.length
+          ? `Saving ${approveIds.length} card(s) now. Confirm briefly that they're being saved.`
+          : "None of those ids are pending. Ask the student which card they mean.";
       } else if (isAgentToolName(item.name)) {
         const key = `${item.name}:${JSON.stringify(args)}`;
         if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
@@ -242,7 +304,8 @@ export async function POST(request: Request) {
       previous_response_id: response.id,
       input: outputs,
     });
-    if (response.output_text) message = response.output_text;
+    const next = replyText(response);
+    if (next) message = next;
   }
 
   if (!message.trim()) {
@@ -251,5 +314,5 @@ export async function POST(request: Request) {
       : "Tell me a bit more about what you want to work on, and I will take it from there.";
   }
 
-  return NextResponse.json({ message, proposedActions: proposals, trace });
+  return NextResponse.json({ message, proposedActions: proposals, approveIds, trace });
 }

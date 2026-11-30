@@ -12,7 +12,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * Turn detection is a simple volume (RMS) check on the mic. Playback goes
  * through the same AudioContext the student unlocked with their tap, so
  * browsers that restrict autoplay (incl. iOS Safari) still play replies.
- * The mic is not recorded while the agent speaks, so it never hears itself.
+ * The mic is not recorded while the agent speaks, so it never hears itself,
+ * but it is watched: if the student starts talking over the agent ("barge
+ * in"), the agent stops and listens.
  */
 
 export type VoicePhase = "off" | "listening" | "hearing" | "thinking" | "speaking";
@@ -22,6 +24,11 @@ const END_OF_TURN_MS = 1300; // silence after speech that ends the turn
 const NO_SPEECH_MS = 9000; // give up on a turn if nothing is said
 const MAX_TURN_MS = 60_000; // hard cap per turn
 const MAX_SILENT_TURNS = 2; // pause the conversation after this many empty turns
+// Barge-in: louder than normal speech detection (echo cancellation leaves some
+// of the agent's own voice), sustained, and not in the first moment of a reply.
+const BARGE_IN_RMS = 0.06;
+const BARGE_IN_MS = 280;
+const BARGE_IN_GRACE_MS = 500;
 
 const PCM_SAMPLE_RATE = 24000; // OpenAI "pcm" speech: 24 kHz, 16-bit, mono
 const MIN_CHUNK_SAMPLES = 2400; // queue audio in ~0.1s slices
@@ -68,12 +75,15 @@ export function useVoiceConversation({
   const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const speakTokenRef = useRef(0);
   const rafRef = useRef<number | null>(null);
+  const bargeRafRef = useRef<number | null>(null);
   const silentTurnsRef = useRef(0);
 
   const stop = useCallback(() => {
     activeRef.current = false;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
+    if (bargeRafRef.current) cancelAnimationFrame(bargeRafRef.current);
+    bargeRafRef.current = null;
     const recorder = recorderRef.current;
     recorderRef.current = null;
     if (recorder && recorder.state !== "inactive") {
@@ -119,6 +129,7 @@ export function useVoiceConversation({
     const current = () =>
       activeRef.current && ctxRef.current === ctx && speakTokenRef.current === token;
     setPhase("speaking");
+    watchForBargeIn(current);
 
     const play: { pending: Uint8Array; head: number; streamDone: boolean } = {
       pending: new Uint8Array(0),
@@ -192,6 +203,39 @@ export function useVoiceConversation({
     }
   }
 
+  /** While the agent speaks, listen for the student talking over it. */
+  function watchForBargeIn(current: () => boolean) {
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+    if (bargeRafRef.current) cancelAnimationFrame(bargeRafRef.current);
+    const samples = new Float32Array(analyser.fftSize);
+    let startedAt = 0;
+    let loudSince = 0;
+    const tick = (now: number) => {
+      if (!current() || analyserRef.current !== analyser) {
+        bargeRafRef.current = null;
+        return;
+      }
+      if (!startedAt) startedAt = now;
+      analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+      const rms = Math.sqrt(sum / samples.length);
+      if (now - startedAt > BARGE_IN_GRACE_MS && rms > BARGE_IN_RMS) {
+        if (!loudSince) loudSince = now;
+        if (now - loudSince >= BARGE_IN_MS) {
+          bargeRafRef.current = null;
+          interrupt(true);
+          return;
+        }
+      } else {
+        loudSince = 0;
+      }
+      bargeRafRef.current = requestAnimationFrame(tick);
+    };
+    bargeRafRef.current = requestAnimationFrame(tick);
+  }
+
   async function handleRecording(blob: Blob) {
     setPhase("thinking");
     try {
@@ -219,7 +263,8 @@ export function useVoiceConversation({
     }
   }
 
-  function listen() {
+  /** `alreadyTalking`: the student is mid-sentence (they interrupted). */
+  function listen(alreadyTalking = false) {
     const stream = streamRef.current;
     const analyser = analyserRef.current;
     if (!activeRef.current || !stream || !analyser) return;
@@ -227,7 +272,7 @@ export function useVoiceConversation({
     const mimeType = pickMimeType();
     const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     const chunks: Blob[] = [];
-    let heard = false;
+    let heard = alreadyTalking;
 
     recorder.ondataavailable = (event) => {
       if (event.data.size) chunks.push(event.data);
@@ -245,7 +290,7 @@ export function useVoiceConversation({
 
     recorderRef.current = recorder;
     recorder.start();
-    setPhase("listening");
+    setPhase(alreadyTalking ? "hearing" : "listening");
 
     const samples = new Float32Array(analyser.fftSize);
     // Timestamps come from requestAnimationFrame's own clock.
@@ -312,8 +357,10 @@ export function useVoiceConversation({
   }
 
   /** Stop the agent mid-reply and hand the turn back to the student. */
-  function interrupt() {
+  function interrupt(byVoice = false) {
     speakTokenRef.current += 1; // drop the rest of this reply
+    if (bargeRafRef.current) cancelAnimationFrame(bargeRafRef.current);
+    bargeRafRef.current = null;
     void readerRef.current?.cancel().catch(() => {});
     readerRef.current = null;
     for (const source of sourcesRef.current) {
@@ -324,7 +371,7 @@ export function useVoiceConversation({
       }
     }
     sourcesRef.current = [];
-    if (activeRef.current) listen();
+    if (activeRef.current) listen(byVoice);
   }
 
   /** End the student's turn now instead of waiting for silence. */
