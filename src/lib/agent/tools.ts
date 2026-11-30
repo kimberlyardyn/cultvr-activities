@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { CURRENT_PRIORITY_VALUES, currentPriorityLabel } from "@/lib/student-profile";
+
 /**
  * Agent tool registry — shared by the agent route (/api/agent), the execute
  * route (/api/agent/execute), and the Agent panel UI. Must stay client-safe
@@ -128,6 +130,93 @@ export const WRITE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    type: "function",
+    name: "create_activity",
+    description:
+      "Propose adding a NEW extracurricular activity to the student's profile, once you know enough about it. Never duplicate an activity they already have. The student must approve before it is saved.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The organization or activity name, e.g. 'Robotics Club'." },
+        category: {
+          type: "string",
+          description:
+            "Best match, e.g. Academic, Art, Athletic - Club, Athletic - JV/Varsity, Community Service (Volunteer), Computer/Technology, Debate/Speech, Music: Instrumental, Research, Robotics, Science/Math, Student Govt./Politics, Theater/Drama, Work (Paid), Other Club/Activity.",
+        },
+        position: { type: "string", description: "Their role or title, e.g. Captain, Founder, Member." },
+        description: {
+          type: "string",
+          description:
+            "Polished first-person resume prose (2-4 sentences): 'I led…', strong verbs, concrete numbers they shared. No third person, no opinions, nothing invented.",
+        },
+        grades: {
+          type: "array",
+          items: { type: "string" },
+          description: "School years participated, e.g. ['9','10','11'].",
+        },
+        start_date: { type: "string", description: "Start, as YYYY-MM if known." },
+        end_date: { type: "string", description: "End, as YYYY-MM, if it has ended." },
+        in_progress: { type: "boolean", description: "True if they are still doing it." },
+        hours_per_week: { type: "integer", description: "Approximate hours per week." },
+        weeks_per_year: { type: "integer", description: "Approximate weeks per year." },
+        reason: reasonParam,
+      },
+      required: ["name", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "create_award",
+    description:
+      "Propose adding a NEW award, honor, or recognition to the student's profile. Never duplicate one they already have. The student must approve before it is saved.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The award's name." },
+        organization: { type: "string", description: "Who gave it." },
+        level: {
+          type: "string",
+          enum: ["School", "Regional", "State", "National", "International", "Other"],
+          description: "Level of recognition.",
+        },
+        year: { type: "string", description: "Year received, e.g. '2026'." },
+        scope: {
+          type: "string",
+          description: "What makes it meaningful, e.g. 'top 1% of 1.5M test takers'.",
+        },
+        description: {
+          type: "string",
+          description: "Polished first-person resume prose (1-3 sentences). Nothing invented.",
+        },
+        reason: reasonParam,
+      },
+      required: ["name", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "update_profile",
+    description:
+      "Propose saving the student's profile basics: grade/year, location, and current focus. Only include fields the student actually told you. The student must approve before it is saved.",
+    parameters: {
+      type: "object",
+      properties: {
+        grade_level: { type: "string", description: "Grade or year, e.g. '11th grade' or 'College sophomore'." },
+        location: { type: "string", description: "City/state or country." },
+        current_priority: {
+          type: "string",
+          enum: [...CURRENT_PRIORITY_VALUES],
+          description: "What they're focused on right now.",
+        },
+        reason: reasonParam,
+      },
+      required: ["reason"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export const READ_TOOLS = [
@@ -193,6 +282,34 @@ export const toolArgSchemas = {
     category: z.string().max(40).nullish(),
     reason: z.string().max(400).nullish(),
   }),
+  create_activity: z.object({
+    name: z.string().min(1).max(160),
+    category: z.string().max(120).nullish(),
+    position: z.string().max(160).nullish(),
+    description: z.string().max(2000).nullish(),
+    grades: z.array(z.string().max(20)).max(8).nullish(),
+    start_date: z.string().max(40).nullish(),
+    end_date: z.string().max(40).nullish(),
+    in_progress: z.boolean().nullish(),
+    hours_per_week: z.number().int().min(0).max(168).nullish(),
+    weeks_per_year: z.number().int().min(0).max(52).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
+  create_award: z.object({
+    name: z.string().min(1).max(200),
+    organization: z.string().max(200).nullish(),
+    level: z.string().max(80).nullish(),
+    year: z.string().max(40).nullish(),
+    scope: z.string().max(120).nullish(),
+    description: z.string().max(2000).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
+  update_profile: z.object({
+    grade_level: z.string().max(80).nullish(),
+    location: z.string().max(160).nullish(),
+    current_priority: z.enum(CURRENT_PRIORITY_VALUES).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
 } satisfies Record<AgentToolName, z.ZodTypeAny>;
 
 export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> = {
@@ -201,6 +318,9 @@ export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> =
   update_activity: { label: "Improve activity", verb: "Apply update" },
   add_college: { label: "Add college", verb: "Add to list" },
   create_note: { label: "New note", verb: "Save note" },
+  create_activity: { label: "New activity", verb: "Add activity" },
+  create_award: { label: "New award", verb: "Add award" },
+  update_profile: { label: "Profile basics", verb: "Save profile" },
 };
 
 function str(value: unknown) {
@@ -226,6 +346,27 @@ export function summarizeAction(tool: AgentToolName, args: Record<string, unknow
     }
     case "create_note":
       return str(args.title) || "(untitled note)";
+    case "create_activity": {
+      const name = str(args.name) || "(unnamed activity)";
+      const role = str(args.position);
+      return role ? `${name} · ${role}` : name;
+    }
+    case "create_award": {
+      const name = str(args.name) || "(unnamed award)";
+      const level = str(args.level);
+      const year = str(args.year);
+      return [name, [level, year].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+    }
+    case "update_profile":
+      return (
+        [
+          str(args.grade_level),
+          str(args.location),
+          currentPriorityLabel(str(args.current_priority)) ?? "",
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Profile basics"
+      );
     default: {
       const title = str(args.title) || "(untitled)";
       const when = str(args.target_date) || str(args.due_date);

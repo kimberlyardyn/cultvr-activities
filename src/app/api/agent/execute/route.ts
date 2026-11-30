@@ -90,6 +90,57 @@ async function runAction(
       if (error) throw new Error(error.message);
       return `Note saved: ${data.title}`;
     }
+    case "create_activity": {
+      const a = toolArgSchemas.create_activity.parse(args);
+      const start = a.start_date || null;
+      const end = a.in_progress ? null : a.end_date || null;
+      // Also fill the legacy role/impact/years columns, like the Activities form.
+      const { error } = await supabase.from("activities").insert({
+        name: a.name,
+        category: a.category || null,
+        position: a.position || null,
+        role: a.position || null,
+        description: a.description || null,
+        impact: a.description || null,
+        grades: a.grades ?? [],
+        start_date: start,
+        end_date: end,
+        in_progress: Boolean(a.in_progress),
+        hours_per_week: a.hours_per_week ?? 0,
+        weeks_per_year: a.weeks_per_year ?? 0,
+        years: start && end ? `${start} – ${end}` : start,
+        user_id: userId,
+      });
+      if (error) throw new Error(error.message);
+      return `Activity added: ${a.name}`;
+    }
+    case "create_award": {
+      const a = toolArgSchemas.create_award.parse(args);
+      const { error } = await supabase.from("awards").insert({
+        name: a.name,
+        organization: a.organization || null,
+        level: a.level || null,
+        year: a.year || null,
+        scope: a.scope || null,
+        description: a.description || null,
+        user_id: userId,
+      });
+      if (error) throw new Error(error.message);
+      return `Award added: ${a.name}`;
+    }
+    case "update_profile": {
+      const a = toolArgSchemas.update_profile.parse(args);
+      const fields: Record<string, string> = {};
+      if (a.grade_level) fields.grade_level = a.grade_level;
+      if (a.location) fields.location = a.location;
+      if (a.current_priority) fields.current_priority = a.current_priority;
+      if (!Object.keys(fields).length) throw new Error("No profile details provided.");
+      const { error } = await supabase
+        .from("student_admissions_profiles")
+        .upsert({ user_id: userId, ...fields, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+      if (error) throw new Error(error.message);
+      return "Profile basics saved";
+    }
   }
 }
 

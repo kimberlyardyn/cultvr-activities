@@ -21,6 +21,22 @@ SESSION MODE: this is a guided "${label}" session.${focus ? `\nSession focus and
 - If the student mentions something specific from their past work that you do not see, use search_workspace before responding.`;
 }
 
+/** The student chose to build their profile by talking with the agent. */
+export const PROFILE_SETUP_INSTRUCTIONS = `
+
+PROFILE SETUP MODE: the student's profile is empty and they chose to build it by talking with you. Interview them warmly, ONE question at a time, and keep replies short:
+1. Basics first, if you don't have them: their grade/year and what they're focused on right now (e.g. college applications). Once you have them, propose update_profile.
+2. Then activities, one at a time, starting with what they spend the most time on: what it is, their role, what they actually did and any results or numbers, which grades, and roughly how many hours a week and weeks a year. As soon as you have enough for one activity, propose create_activity with a polished first-person resume description, then move on to the next one.
+3. Then awards and honors: the name, who gave it, the level, the year, and what it took to earn. Propose create_award for each.
+- Propose each item as soon as it's ready — don't save everything for the end — and mention they can preview it before approving.
+- Never invent details. If something is unclear or missing, ask.
+- If they want to stop or switch topics, follow their lead and wrap up warmly.`;
+
+/** The profile is empty but the student hasn't started setup. */
+export const EMPTY_PROFILE_HINT = `
+
+NOTE: this student's profile is empty (no activities or awards yet). Help with what they asked, then briefly offer to set up their profile — they can upload a resume or activities list, or talk it through with you — unless they've already said no.`;
+
 /** Voice-specific addition for the live (Realtime) voice coach. */
 export const VOICE_LADDER_NOTE =
   "In voice, a long pause or a one-word answer counts as a vague turn. When you suggest a concrete next step, offer it as a question; the student can save it after the session.";
