@@ -23,6 +23,18 @@ const NO_SPEECH_MS = 9000; // give up on a turn if nothing is said
 const MAX_TURN_MS = 60_000; // hard cap per turn
 const MAX_SILENT_TURNS = 2; // pause the conversation after this many empty turns
 
+const PCM_SAMPLE_RATE = 24000; // OpenAI "pcm" speech: 24 kHz, 16-bit, mono
+const MIN_CHUNK_SAMPLES = 2400; // queue audio in ~0.1s slices
+
+function concatBytes(a: Uint8Array, b: Uint8Array) {
+  if (!a.length) return b;
+  if (!b.length) return a;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
 function pickMimeType() {
   if (typeof MediaRecorder === "undefined") return "";
   for (const type of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]) {
@@ -50,7 +62,11 @@ export function useVoiceConversation({
   const streamRef = useRef<MediaStream | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  // Streamed speech: every scheduled audio chunk, the open stream reader, and
+  // a token that invalidates a reply when it is interrupted or stopped.
+  const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  const speakTokenRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const silentTurnsRef = useRef(0);
 
@@ -64,12 +80,17 @@ export function useVoiceConversation({
       recorder.onstop = null;
       recorder.stop();
     }
-    try {
-      sourceRef.current?.stop();
-    } catch {
-      // already stopped
+    speakTokenRef.current += 1;
+    void readerRef.current?.cancel().catch(() => {});
+    readerRef.current = null;
+    for (const source of sourcesRef.current) {
+      try {
+        source.stop();
+      } catch {
+        // already stopped
+      }
     }
-    sourceRef.current = null;
+    sourcesRef.current = [];
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     analyserRef.current = null;
@@ -90,10 +111,56 @@ export function useVoiceConversation({
     listen();
   }
 
+  /** Speak a reply, playing the audio as it streams in (raw 24 kHz PCM). */
   async function speak(text: string) {
     const ctx = ctxRef.current;
     if (!ctx) return;
+    const token = ++speakTokenRef.current;
+    const current = () =>
+      activeRef.current && ctxRef.current === ctx && speakTokenRef.current === token;
     setPhase("speaking");
+
+    const play: { pending: Uint8Array; head: number; streamDone: boolean } = {
+      pending: new Uint8Array(0),
+      head: 0,
+      streamDone: false,
+    };
+    let last: AudioBufferSourceNode | null = null;
+
+    const finish = () => {
+      sourcesRef.current = [];
+      listen();
+    };
+
+    // Turn whole 16-bit samples into an AudioBuffer queued right after the
+    // previous chunk, so playback is seamless while the rest is still arriving.
+    const schedule = (bytes: Uint8Array, flush: boolean) => {
+      const merged = concatBytes(play.pending, bytes);
+      const usable = merged.length - (merged.length % 2);
+      if (!flush && usable / 2 < MIN_CHUNK_SAMPLES) {
+        play.pending = merged;
+        return;
+      }
+      play.pending = merged.slice(usable);
+      if (!usable) return;
+      const view = new DataView(merged.buffer, merged.byteOffset, usable);
+      const count = usable / 2;
+      const buffer = ctx.createBuffer(1, count, PCM_SAMPLE_RATE);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < count; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      play.head = Math.max(play.head, ctx.currentTime + 0.03);
+      source.start(play.head);
+      play.head += buffer.duration;
+      sourcesRef.current.push(source);
+      last = source;
+      source.onended = () => {
+        if (play.streamDone && last === source && current()) finish();
+      };
+    };
+
     try {
       const res = await fetch("/api/agent/speak", {
         method: "POST",
@@ -101,20 +168,27 @@ export function useVoiceConversation({
         body: JSON.stringify({ text }),
       });
       if (!res.ok) throw new Error("speech failed");
-      const audio = await ctx.decodeAudioData(await res.arrayBuffer());
-      if (!activeRef.current || ctxRef.current !== ctx) return;
-      const source = ctx.createBufferSource();
-      source.buffer = audio;
-      source.connect(ctx.destination);
-      sourceRef.current = source;
-      source.onended = () => {
-        if (sourceRef.current === source) sourceRef.current = null;
-        if (activeRef.current) listen();
-      };
-      source.start();
+      if (res.body) {
+        const reader = res.body.getReader();
+        readerRef.current = reader;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (!current()) return;
+          if (done) break;
+          if (value?.length) schedule(value, false);
+        }
+        readerRef.current = null;
+      } else {
+        schedule(new Uint8Array(await res.arrayBuffer()), false);
+      }
+      if (!current()) return;
+      schedule(new Uint8Array(0), true);
+      play.streamDone = true;
+      // Nothing to play, or it already finished before the stream closed.
+      if (!last || ctx.currentTime >= play.head) finish();
     } catch {
       // Speech failed — the reply is still on screen; keep the conversation going.
-      if (activeRef.current) listen();
+      if (current()) finish();
     }
   }
 
@@ -239,11 +313,18 @@ export function useVoiceConversation({
 
   /** Stop the agent mid-reply and hand the turn back to the student. */
   function interrupt() {
-    try {
-      sourceRef.current?.stop(); // onended → listen()
-    } catch {
-      // nothing playing
+    speakTokenRef.current += 1; // drop the rest of this reply
+    void readerRef.current?.cancel().catch(() => {});
+    readerRef.current = null;
+    for (const source of sourcesRef.current) {
+      try {
+        source.stop();
+      } catch {
+        // already stopped
+      }
     }
+    sourcesRef.current = [];
+    if (activeRef.current) listen();
   }
 
   /** End the student's turn now instead of waiting for silence. */
