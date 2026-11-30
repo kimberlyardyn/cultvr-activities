@@ -4,6 +4,7 @@ import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { useState } from "react";
 
 import { summarizeAction, TOOL_META, type AgentToolName } from "@/lib/agent/tools";
+import { currentPriorityLabel } from "@/lib/student-profile";
 
 function text(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -50,6 +51,34 @@ function detailRows(tool: AgentToolName, args: Record<string, unknown>) {
       add("Title", text(args.title));
       add("Category", text(args.category) || "Reflection");
       add("Note", text(args.body), true);
+      break;
+    case "create_activity": {
+      add("Activity", text(args.name));
+      add("Category", text(args.category));
+      add("Role", text(args.position));
+      add("Description", text(args.description), true);
+      const grades = Array.isArray(args.grades) ? args.grades.filter(Boolean).join(", ") : "";
+      add("Grades", grades);
+      const start = prettyDate(text(args.start_date));
+      const end = args.in_progress === true ? "Present" : prettyDate(text(args.end_date));
+      add("Dates", start || end ? `${start || "?"} – ${end || "?"}` : "");
+      const hours = typeof args.hours_per_week === "number" ? `${args.hours_per_week} hrs/week` : "";
+      const weeks = typeof args.weeks_per_year === "number" ? `${args.weeks_per_year} weeks/year` : "";
+      add("Time", [hours, weeks].filter(Boolean).join(" · "));
+      break;
+    }
+    case "create_award":
+      add("Award", text(args.name));
+      add("Given by", text(args.organization));
+      add("Level", text(args.level));
+      add("Year", text(args.year));
+      add("Why it stands out", text(args.scope));
+      add("Description", text(args.description), true);
+      break;
+    case "update_profile":
+      add("Grade / year", text(args.grade_level));
+      add("Location", text(args.location));
+      add("Current focus", currentPriorityLabel(text(args.current_priority)) ?? "");
       break;
   }
   return rows;

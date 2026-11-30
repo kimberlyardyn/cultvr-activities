@@ -205,8 +205,9 @@ export function useVoiceConversation({
     rafRef.current = requestAnimationFrame(tick);
   }
 
-  /** Begin a hands-free conversation. Call from a tap/click. */
-  async function start() {
+  /** Begin a hands-free conversation. Call from a tap/click. If `opener` is
+   *  given, the agent says it first, then starts listening. */
+  async function start(opener?: string) {
     if (activeRef.current) return;
     setNotice(null);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -228,7 +229,8 @@ export function useVoiceConversation({
       analyserRef.current = analyser;
       activeRef.current = true;
       silentTurnsRef.current = 0;
-      listen();
+      if (opener) void speak(opener);
+      else listen();
     } catch {
       stop();
       setNotice("Microphone access is blocked. Allow it in your browser to talk to the agent.");

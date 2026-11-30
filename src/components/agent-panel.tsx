@@ -3,9 +3,12 @@
 import {
   AlertCircle,
   Check,
+  FileText,
   Keyboard,
   Lightbulb,
+  ListChecks,
   Loader2,
+  MessageCircle,
   Mic,
   MinusCircle,
   RotateCcw,
@@ -23,6 +26,7 @@ import {
   TOOL_META,
   type AgentToolName,
 } from "@/lib/agent/tools";
+import { ResumeImportModal } from "@/components/activities-tab";
 import { ProposalCards } from "@/components/agent-proposals";
 import { useVoiceConversation, type VoicePhase } from "@/components/use-voice-conversation";
 
@@ -31,6 +35,46 @@ type ChatMessage = { role: "user" | "agent"; text: string; trace?: string[]; spo
 // Voice is the default way to talk to the agent; the student's choice of
 // voice vs. typing is remembered per browser.
 const INPUT_MODE_KEY = "cultvr-agent-input-mode";
+
+// Profile-setup welcome for students whose profile is still blank.
+const SETUP_SKIPPED_KEY = "cultvr-profile-setup-skipped";
+const SETUP_OPENER =
+  "Let's build your profile together. To start, what grade are you in, and what's one activity you spend the most time on?";
+
+function SetupOption({
+  title,
+  detail,
+  icon: Icon,
+  onClick,
+  primary = false,
+}: {
+  title: string;
+  detail: string;
+  icon: typeof Mic;
+  onClick: () => void;
+  primary?: boolean;
+}) {
+  return (
+    <button
+      className={[
+        "flex items-start gap-2.5 rounded-xl border p-3 text-left transition",
+        primary
+          ? "border-transparent bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] hover:opacity-90"
+          : "border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] text-[color:var(--almanac-ink)] hover:bg-black/[0.04]",
+      ].join(" ")}
+      onClick={onClick}
+      type="button"
+    >
+      <Icon className="mt-0.5 shrink-0" size={16} />
+      <span className="min-w-0">
+        <span className="block text-sm font-medium leading-5">{title}</span>
+        <span className={["block text-xs leading-5", primary ? "opacity-75" : "opacity-70"].join(" ")}>
+          {detail}
+        </span>
+      </span>
+    </button>
+  );
+}
 
 const VOICE_LABELS: Record<Exclude<VoicePhase, "off">, string> = {
   listening: "Listening… go ahead",
@@ -84,10 +128,13 @@ export function AgentPanel({
   compact = false,
   preview = false,
   active = true,
+  initialProfileEmpty = false,
   onAttentionChange,
 }: {
   /** False while the panel is hidden (e.g. dock closed) — ends voice mode. */
   active?: boolean;
+  /** Start with the blank-profile welcome showing (previews/tests). */
+  initialProfileEmpty?: boolean;
   initialMessages?: ChatMessage[];
   initialProposals?: Proposal[];
   initialInsights?: AgentInsight[];
@@ -111,19 +158,39 @@ export function AgentPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const loadState = useCallback(async () => {
-    if (preview) return;
+  const [profileEmpty, setProfileEmpty] = useState(initialProfileEmpty);
+  const [setupSkipped, setSetupSkipped] = useState(false);
+  const [onboarding, setOnboarding] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+
+  const loadState = useCallback(async (): Promise<{ profileEmpty?: boolean } | null> => {
+    if (preview) return null;
     try {
       const res = await fetch("/api/agent/state", { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = await res.json();
       setInsights(Array.isArray(data.insights) ? data.insights : []);
       setHistory(Array.isArray(data.log) ? data.log : []);
       setSetupNeeded(Boolean(data.setupNeeded));
+      setProfileEmpty(Boolean(data.profileEmpty));
+      return data;
     } catch {
       // Non-critical: the agent still works without insights/history.
+      return null;
     }
   }, [preview]);
+
+  useEffect(() => {
+    let skipped = false;
+    try {
+      skipped = localStorage.getItem(SETUP_SKIPPED_KEY) === "1";
+    } catch {
+      skipped = false;
+    }
+    // Restore "Skip for now" on the profile-setup welcome after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (skipped) setSetupSkipped(true);
+  }, []);
 
   useEffect(() => {
     // Initial fetch of insights + execution log from the server.
@@ -161,6 +228,7 @@ export function AgentPanel({
               content: m.text,
             })),
             voice: Boolean(opts?.voice),
+            onboarding,
           }),
         });
         const data = await res.json();
@@ -187,7 +255,7 @@ export function AgentPanel({
         setThinking(false);
       }
     },
-    [messages, thinking, preview],
+    [messages, thinking, preview, onboarding],
   );
 
   const voice = useVoiceConversation({ onUtterance: (text) => send(text, { voice: true }) });
@@ -326,6 +394,38 @@ export function AgentPanel({
   );
 
   const fresh = messages.length === 0 && proposals.length === 0;
+  const showSetup = fresh && profileEmpty && !setupSkipped && !onboarding;
+
+  function startTalkThrough() {
+    setOnboarding(true);
+    setMessages([{ role: "agent", text: SETUP_OPENER }]);
+    // In voice mode the agent asks its first question out loud, then listens.
+    if (inputMode === "voice" && voiceSupported) void voice.start(SETUP_OPENER);
+  }
+
+  function skipSetup() {
+    setSetupSkipped(true);
+    try {
+      localStorage.setItem(SETUP_SKIPPED_KEY, "1");
+    } catch {
+      // just won't persist
+    }
+  }
+
+  async function handleImportClose() {
+    setImportOpen(false);
+    const state = await loadState();
+    if (state && !state.profileEmpty) {
+      setMessages((cur) => [
+        ...cur,
+        {
+          role: "agent",
+          text: "Your profile is in! Want me to look it over and suggest what to strengthen first?",
+        },
+      ]);
+      router.refresh();
+    }
+  }
 
   return (
     <section className={["flex h-full flex-col gap-3", compact ? "" : "min-h-[70vh]"].join(" ")}>
@@ -349,7 +449,53 @@ export function AgentPanel({
         ref={scrollRef}
         className="flex-1 space-y-3 overflow-y-auto rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
       >
-        {fresh && insights.length > 0 && (
+        {showSetup && (
+          <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-4">
+            <p className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-ink-soft)]">
+              <Sparkles size={12} />
+              Welcome to Cultvr
+            </p>
+            <h3 className="mt-2 font-serif text-2xl leading-tight text-[color:var(--almanac-ink)]">
+              Let&apos;s set up your profile first
+            </h3>
+            <p className="mt-1.5 text-sm leading-6 text-[color:var(--almanac-ink-soft)]">
+              I can give you much better advice once I know what you have been up to. How would you
+              like to start?
+            </p>
+            <div className={compact ? "mt-4 grid gap-2" : "mt-4 grid gap-2 sm:grid-cols-3"}>
+              <SetupOption
+                detail="PDF, Word, or text"
+                icon={FileText}
+                onClick={() => setImportOpen(true)}
+                title="Upload a resume"
+              />
+              <SetupOption
+                detail="Any list you already have"
+                icon={ListChecks}
+                onClick={() => setImportOpen(true)}
+                title="Upload an activities list"
+              />
+              <SetupOption
+                detail={
+                  inputMode === "voice" ? "Answer a few questions out loud" : "Answer a few quick questions"
+                }
+                icon={inputMode === "voice" ? Mic : MessageCircle}
+                onClick={startTalkThrough}
+                primary
+                title="Talk it through with me"
+              />
+            </div>
+            <button
+              className="mt-3 text-xs text-[color:var(--almanac-ink-soft)] underline-offset-2 hover:underline"
+              onClick={skipSetup}
+              type="button"
+            >
+              Skip for now
+            </button>
+          </div>
+        )}
+
+        {fresh && !showSetup && insights.length > 0 && (
           <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-3.5">
             <p className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-ink-soft)]">
               <Lightbulb size={12} />
@@ -394,7 +540,7 @@ export function AgentPanel({
           </div>
         )}
 
-        {fresh ? (
+        {showSetup ? null : fresh ? (
           <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
             <p className="max-w-sm text-sm leading-6 text-[color:var(--almanac-ink-soft)]">
               {inputMode === "voice"
@@ -647,6 +793,10 @@ export function AgentPanel({
           Send
         </button>
       </form>
+      )}
+
+      {importOpen && (
+        <ResumeImportModal existingActivities={[]} existingAwards={[]} onClose={handleImportClose} />
       )}
     </section>
   );

@@ -24,6 +24,14 @@ export async function GET() {
   const { supabase, user } = await getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  // A blank profile (no activities or awards) gets the profile-setup welcome.
+  const [activityCount, awardCount] = await Promise.all([
+    supabase.from("activities").select("id", { count: "exact", head: true }).eq("user_id", user.id),
+    supabase.from("awards").select("id", { count: "exact", head: true }).eq("user_id", user.id),
+  ]);
+  const profileEmpty =
+    !activityCount.error && !awardCount.error && !activityCount.count && !awardCount.count;
+
   const readInsights = () =>
     supabase
       .from("agent_insights")
@@ -36,7 +44,7 @@ export async function GET() {
   let insights = await readInsights();
   if (insights.error) {
     // Tables not migrated yet — the panel still works, just without history.
-    return NextResponse.json({ insights: [], log: [], setupNeeded: true });
+    return NextResponse.json({ insights: [], log: [], setupNeeded: true, profileEmpty });
   }
 
   const newest = insights.data?.[0]?.created_at as string | undefined;
@@ -56,6 +64,7 @@ export async function GET() {
     insights: insights.data ?? [],
     log: log.data ?? [],
     setupNeeded: Boolean(log.error),
+    profileEmpty,
   });
 }
 

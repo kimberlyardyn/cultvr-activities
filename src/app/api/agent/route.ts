@@ -2,7 +2,12 @@ import { after, NextResponse } from "next/server";
 import OpenAI from "openai";
 import { z } from "zod";
 
-import { ADAPTIVE_COACHING_RULES, sessionModeInstructions } from "@/lib/agent/coaching";
+import {
+  ADAPTIVE_COACHING_RULES,
+  EMPTY_PROFILE_HINT,
+  PROFILE_SETUP_INSTRUCTIONS,
+  sessionModeInstructions,
+} from "@/lib/agent/coaching";
 import { AGENT_TOOLS, isAgentToolName } from "@/lib/agent/tools";
 import { indexWorkspaceForUser, isIndexStale, searchWorkspace } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
@@ -29,6 +34,8 @@ const requestSchema = z.object({
     .max(40),
   voice: z.boolean().optional(),
   // Guided Session mode: the session's label and its coaching script/focus.
+  // Student chose "talk it through" to build an empty profile.
+  onboarding: z.boolean().optional(),
   session: z
     .object({
       label: z.string().min(1).max(160),
@@ -95,6 +102,7 @@ export async function POST(request: Request) {
   let context = "No saved workspace context yet.";
   let adminInstructions = "";
   let editableIndex = "";
+  let profileEmpty = false;
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
 
@@ -112,6 +120,7 @@ export async function POST(request: Request) {
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext) || context;
     adminInstructions = studentContext.adminInstructions;
+    profileEmpty = !studentContext.activities.length && !studentContext.awards.length;
     editableIndex = studentContext.activities
       .slice(0, 12)
       .map(
@@ -155,6 +164,11 @@ export async function POST(request: Request) {
           (parsed.data.session
             ? sessionModeInstructions(parsed.data.session.label, parsed.data.session.focus)
             : "") +
+          (parsed.data.onboarding
+            ? PROFILE_SETUP_INSTRUCTIONS
+            : profileEmpty && !parsed.data.session
+              ? EMPTY_PROFILE_HINT
+              : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
