@@ -52,11 +52,17 @@ export async function POST(request: Request) {
       input,
       instructions:
         "Speak warmly and naturally, like a supportive college coach talking with a high school student. Conversational pace, not rushed.",
-      response_format: "mp3",
+      // Raw 24 kHz 16-bit mono PCM, streamed through as OpenAI generates it,
+      // so the client can start playing within a fraction of a second instead
+      // of waiting for the whole file.
+      response_format: "pcm",
     });
-    const audio = await speech.arrayBuffer();
-    return new Response(audio, {
-      headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" },
+    return new Response(speech.body, {
+      headers: {
+        "Content-Type": "audio/pcm",
+        "X-Audio-Sample-Rate": "24000",
+        "Cache-Control": "no-store",
+      },
     });
   } catch (error) {
     console.error("Agent speech failed:", error);

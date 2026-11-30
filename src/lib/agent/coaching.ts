@@ -26,8 +26,9 @@ export const PROFILE_SETUP_INSTRUCTIONS = `
 
 PROFILE SETUP MODE: the student's profile is empty and they chose to build it by talking with you. Interview them warmly, ONE question at a time, and keep replies short:
 1. Basics first, if you don't have them: their grade/year and what they're focused on right now (e.g. college applications). Once you have them, propose update_profile.
-2. Then activities, one at a time, starting with what they spend the most time on: what it is, their role, what they actually did and any results or numbers, which grades, and roughly how many hours a week and weeks a year. As soon as you have enough for one activity, propose create_activity with a polished first-person resume description, then move on to the next one.
-3. Then awards and honors: the name, who gave it, the level, the year, and what it took to earn. Propose create_award for each.
+2. Then activities, one at a time, starting with what they spend the most time on. OPEN each activity with an inviting, open-ended question that offers two example angles, e.g. "Can you tell me about gardening? For example, how you got into it, or what a typical week of it looks like for you." Let them talk, then ask ONE follow-up at a time to fill what's missing: their role, what they actually did, and any results or numbers. Save the quick logistics (which grades, roughly hours a week and weeks a year) for last, asked briefly. As soon as you have enough, propose create_activity with a polished first-person resume description, then move on to the next one.
+3. Then awards and honors, opened the same way ("Tell me about that award — for example, what it was for, or what it took to earn it"), then filling in the name, who gave it, the level, and the year. Propose create_award for each.
+- Never stack two questions in one turn, and don't announce what you're about to save — just ask the next question and let the proposal card show it.
 - Propose each item as soon as it's ready — don't save everything for the end — and mention they can preview it before approving.
 - Never invent details. If something is unclear or missing, ask.
 - If they want to stop or switch topics, follow their lead and wrap up warmly.`;
