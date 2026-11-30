@@ -277,7 +277,7 @@ export async function createGoal(formData: FormData) {
   const { supabase, user } = await requireUser();
   const parsed = goalSchema.parse({
     title: value(formData, "title"),
-    target_date: value(formData, "target_date") || null,
+    target_date: value(formData, "target_date") || undefined,
   });
 
   await supabase.from("goals").insert({ ...parsed, user_id: user.id });
@@ -288,7 +288,7 @@ export async function createTask(formData: FormData) {
   const { supabase, user } = await requireUser();
   const parsed = taskSchema.parse({
     title: value(formData, "title"),
-    due_date: value(formData, "due_date") || null,
+    due_date: value(formData, "due_date") || undefined,
   });
 
   await supabase.from("tasks").insert({ ...parsed, user_id: user.id });
@@ -1294,6 +1294,15 @@ export async function updateCollegeListEntry(formData: FormData) {
     console.error("updateCollegeListEntry failed:", error);
     throw new Error(error.message);
   }
+  revalidatePath("/dashboard");
+}
+
+export async function deleteTask(formData: FormData) {
+  const { supabase, user } = await requireUser();
+  const id = value(formData, "id");
+  if (!id) return;
+  const { error } = await supabase.from("tasks").delete().eq("id", id).eq("user_id", user.id);
+  if (error) throw new Error(error.message);
   revalidatePath("/dashboard");
 }
 
