@@ -52,17 +52,22 @@ function pickMimeType() {
 
 export function useVoiceConversation({
   onUtterance,
+  onAutoPause,
 }: {
   /** Send the student's words to the agent; resolve with the reply to speak. */
   onUtterance: (text: string) => Promise<string | null>;
+  /** Called when the conversation pauses itself after a stretch of silence. */
+  onAutoPause?: () => void;
 }) {
   const [phase, setPhase] = useState<VoicePhase>("off");
   const [notice, setNotice] = useState<string | null>(null);
 
   const onUtteranceRef = useRef(onUtterance);
+  const onAutoPauseRef = useRef(onAutoPause);
   useEffect(() => {
     onUtteranceRef.current = onUtterance;
-  }, [onUtterance]);
+    onAutoPauseRef.current = onAutoPause;
+  }, [onUtterance, onAutoPause]);
 
   const activeRef = useRef(false);
   const ctxRef = useRef<AudioContext | null>(null);
@@ -115,7 +120,8 @@ export function useVoiceConversation({
     silentTurnsRef.current += 1;
     if (silentTurnsRef.current >= MAX_SILENT_TURNS) {
       stop();
-      setNotice("Voice paused. Tap the mic whenever you want to keep talking.");
+      if (onAutoPauseRef.current) onAutoPauseRef.current();
+      else setNotice("Voice paused. Tap the mic whenever you want to keep talking.");
       return;
     }
     listen();
