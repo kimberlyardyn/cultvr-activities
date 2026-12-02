@@ -12,6 +12,8 @@ import {
   MessageCircle,
   Mic,
   MinusCircle,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Sparkles,
@@ -388,9 +390,28 @@ export function AgentPanel({
     [messages, thinking, preview, onboarding],
   );
 
-  const voice = useVoiceConversation({ onUtterance: (text) => send(text, { voice: true }) });
-  const stopVoice = voice.stop;
+  // Paused: the mic is off but the conversation is kept, ready to resume.
+  const [paused, setPaused] = useState(false);
+  const voice = useVoiceConversation({
+    onUtterance: (text) => send(text, { voice: true }),
+    onAutoPause: () => setPaused(true),
+  });
+  const voiceStop = voice.stop;
+  const stopVoice = useCallback(() => {
+    setPaused(false);
+    voiceStop();
+  }, [voiceStop]);
   const voiceOn = voice.phase !== "off";
+
+  function pauseVoice() {
+    voiceStop();
+    setPaused(true);
+  }
+
+  function resumeVoice() {
+    setPaused(false);
+    void voice.start("Okay, I'm back. Go ahead whenever you're ready.");
+  }
   const [inputMode, setInputMode] = useState<"voice" | "text">("voice");
   const [voiceSupported, setVoiceSupported] = useState(true);
 
@@ -421,9 +442,10 @@ export function AgentPanel({
   }
 
   useEffect(() => {
-    // Hiding the agent (e.g. closing the dock) ends any voice conversation.
-    if (!active) stopVoice();
-  }, [active, stopVoice]);
+    // Hiding the agent (e.g. closing the dock) turns the mic off. A paused
+    // conversation stays paused, ready to resume when it's reopened.
+    if (!active) voiceStop();
+  }, [active, voiceStop]);
 
   const execute = useCallback(
     async (actions: Proposal[], busyKey: string) => {
@@ -920,14 +942,38 @@ export function AgentPanel({
                 Interrupt · or just start talking
               </button>
             )}
+            <button
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
+              onClick={pauseVoice}
+              type="button"
+            >
+              <Pause size={12} />
+              Pause
+            </button>
           </span>
+        </div>
+      )}
+
+      {paused && !voiceOn && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-2 text-xs text-[color:var(--almanac-ink)]">
+          <span className="flex items-center gap-2">
+            <Pause size={12} />
+            Paused. Your conversation is kept, and the mic is off.
+          </span>
+          <button
+            className="rounded-md px-2 py-1 font-medium text-[color:var(--almanac-ink-soft)] transition hover:bg-black/5"
+            onClick={() => setPaused(false)}
+            type="button"
+          >
+            End
+          </button>
         </div>
       )}
 
       {inputMode === "voice" ? (
         <div className="flex items-center gap-3">
           <button
-            aria-label={voiceOn ? "End voice conversation" : "Tap to talk"}
+            aria-label={voiceOn ? "End voice conversation" : paused ? "Resume conversation" : "Tap to talk"}
             className={[
               "relative inline-flex shrink-0 items-center justify-center rounded-full transition",
               compact ? "size-12" : "size-14",
@@ -935,8 +981,8 @@ export function AgentPanel({
                 ? "bg-[#c4697a] text-white hover:opacity-90"
                 : "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] shadow-[0_8px_24px_rgba(31,36,51,0.25)] hover:opacity-90",
             ].join(" ")}
-            onClick={voiceOn ? stopVoice : startVoice}
-            title={voiceOn ? "End voice conversation" : "Tap to talk"}
+            onClick={voiceOn ? stopVoice : paused ? resumeVoice : startVoice}
+            title={voiceOn ? "End voice conversation" : paused ? "Resume conversation" : "Tap to talk"}
             type="button"
           >
             {!voiceOn && fresh ? (
@@ -945,14 +991,24 @@ export function AgentPanel({
                 className="absolute inset-0 animate-ping rounded-full bg-[color:var(--almanac-ink)] opacity-15"
               />
             ) : null}
-            {voiceOn ? <Square size={18} /> : <Mic size={compact ? 20 : 22} />}
+            {voiceOn ? (
+              <Square size={18} />
+            ) : paused ? (
+              <Play size={compact ? 20 : 22} />
+            ) : (
+              <Mic size={compact ? 20 : 22} />
+            )}
           </button>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-[color:var(--almanac-ink)]">
-              {voiceOn ? "Voice conversation on" : "Tap to talk"}
+              {voiceOn ? "Voice conversation on" : paused ? "Paused" : "Tap to talk"}
             </p>
             <p className="text-xs text-[color:var(--almanac-ink-soft)]">
-              {voiceOn ? "Tap the red button to end." : "I will listen, then answer out loud."}
+              {voiceOn
+                ? "Pause anytime, or tap the red button to end."
+                : paused
+                  ? "Tap to pick up where you left off."
+                  : "I will listen, then answer out loud."}
             </p>
           </div>
           <button
