@@ -126,6 +126,8 @@ export type AgentProposal = {
   tool: AgentToolName;
   args: Record<string, unknown>;
   reason?: string;
+  /** Changed by the agent at the student's request. */
+  updated?: boolean;
 };
 
 /**
@@ -178,8 +180,13 @@ export function ProposalCards({
           >
             <div className={compact ? "grid gap-2" : "flex items-start justify-between gap-3"}>
               <div className="min-w-0">
-                <p className="text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-[color:var(--almanac-ink-soft)]">
+                <p className="flex items-center gap-1.5 text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-[color:var(--almanac-ink-soft)]">
                   {TOOL_META[p.tool].label}
+                  {p.updated ? (
+                    <span className="rounded-full bg-[#7A9A6B]/20 px-1.5 py-0.5 tracking-[0.08em] text-[#4F6B43]">
+                      Updated
+                    </span>
+                  ) : null}
                 </p>
                 <p className="mt-0.5 text-sm font-medium text-[color:var(--almanac-ink)]">
                   {summarizeAction(p.tool, p.args)}

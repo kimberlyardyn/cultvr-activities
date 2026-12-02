@@ -10,7 +10,7 @@ import {
   WRAP_UP_INSTRUCTIONS,
   sessionModeInstructions,
 } from "@/lib/agent/coaching";
-import { AGENT_TOOLS, isAgentToolName } from "@/lib/agent/tools";
+import { AGENT_TOOLS, isAgentToolName, summarizeAction, toolArgSchemas } from "@/lib/agent/tools";
 import { indexWorkspaceForUser, isIndexStale, searchWorkspace } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
@@ -43,7 +43,14 @@ const requestSchema = z.object({
   // Proposal cards on screen awaiting approval, so the student can approve
   // them by voice ("save the goal and the note").
   pending: z
-    .array(z.object({ id: z.string().min(1).max(200), summary: z.string().max(400) }))
+    .array(
+      z.object({
+        id: z.string().min(1).max(200),
+        summary: z.string().max(400),
+        tool: z.string().max(40).optional(),
+        args: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
     .max(20)
     .optional(),
   session: z
@@ -76,6 +83,7 @@ ${LANGUAGE_RULES}
 
 Rules:
 - Never claim an action is done. Proposal tools only create cards awaiting the student's approval.
+- Never say you changed, updated, saved, or removed anything unless you called the tool that does it in this turn. To change a card already on screen, call revise_pending_proposal.
 - Propose at most 3 actions in a turn (except when wrapping up), and never duplicate something that already exists or that the student already approved in this chat.
 - Everything you propose appears right here in this chat as a card the student can preview and approve, and once approved it shows up here too. Never tell them to go find it elsewhere in the app or to "check your workspace"; say it's right below.
 - When you ask what they would like to work on, offer a short menu that includes goal setting, e.g. college applications, activities, essays, setting goals for yourself, or something else.
@@ -103,6 +111,26 @@ const APPROVE_PENDING_TOOL = {
     additionalProperties: false,
   },
   strict: true,
+} as const;
+
+// Edits a card already on screen, in place, when the student asks for a change.
+const REVISE_PENDING_TOOL = {
+  type: "function",
+  name: "revise_pending_proposal",
+  description:
+    "Change a proposal card that is already on screen when the student asks you to edit it (e.g. 'make that goal due in March', 'change the title to…', 'add that I led the team'). Pass the card's id and ONLY the fields to change, using the same field names as the card's current details. The card updates in place on screen — do not propose a new card for the same thing, and never say a card was changed unless you called this.",
+  parameters: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Id of the pending card to change." },
+      changes: {
+        type: "object",
+        description: "Fields to change, with their new values (same field names as the card's details).",
+        additionalProperties: true,
+      },
+    },
+    required: ["id", "changes"],
+  },
 } as const;
 
 /** The model's final reply text. If it wrote more than one draft in a single
@@ -206,10 +234,15 @@ export async function POST(request: Request) {
   const pendingIds = new Set(pending.map((p) => p.id));
   const tools = [
     ...(AGENT_TOOLS as unknown as OpenAI.Responses.Tool[]),
-    ...(pending.length ? [APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool] : []),
+    ...(pending.length
+      ? [
+          APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool,
+          REVISE_PENDING_TOOL as unknown as OpenAI.Responses.Tool,
+        ]
+      : []),
   ];
   const pendingBlock = pending.length
-    ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}`).join("\n")}`
+    ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; or ask you to change one — then call revise_pending_proposal; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}${p.args ? `\n  current details: ${JSON.stringify(p.args).slice(0, 1200)}` : ""}`).join("\n")}`
     : "";
 
   let response = await openai.responses.create({
@@ -250,6 +283,8 @@ export async function POST(request: Request) {
   const seen = new Set<string>();
   const trace: string[] = [];
   const approveIds: string[] = [];
+  // Revised cards: the latest full args per card id.
+  const revised = new Map<string, Record<string, unknown>>();
   let message = replyText(response);
 
   // Orchestration loop: execute read tools, collect write proposals, and feed
@@ -269,6 +304,26 @@ export async function POST(request: Request) {
           supabase && userId
             ? await searchWorkspace(supabase, userId, query)
             : "Workspace search is unavailable right now.";
+      } else if (item.name === "revise_pending_proposal") {
+        const id = typeof args.id === "string" ? args.id : "";
+        const card = pending.find((p) => p.id === id);
+        const changes =
+          args.changes && typeof args.changes === "object" ? (args.changes as Record<string, unknown>) : null;
+        if (!card || !card.tool || !isAgentToolName(card.tool) || !changes) {
+          output = "That card isn't on screen. Ask the student which card they mean.";
+        } else {
+          const merged = { ...(revised.get(id) ?? card.args ?? {}), ...changes };
+          const check = toolArgSchemas[card.tool].safeParse(merged);
+          if (check.success) {
+            revised.set(id, merged);
+            trace.push(`Updated card: ${summarizeAction(card.tool, merged)}`);
+            output = `Card updated on screen: ${summarizeAction(card.tool, merged)}. Tell the student briefly what changed; it still needs their approval.`;
+          } else {
+            output = `Couldn't apply that change: ${check.error.issues
+              .map((i) => `${i.path.join(".")}: ${i.message}`)
+              .join("; ")}. Fix the fields and try again, or ask the student.`;
+          }
+        }
       } else if (item.name === "approve_pending_proposals") {
         const ids = Array.isArray(args.ids) ? args.ids.filter((id): id is string => typeof id === "string") : [];
         for (const id of ids) if (pendingIds.has(id) && !approveIds.includes(id)) approveIds.push(id);
@@ -314,5 +369,11 @@ export async function POST(request: Request) {
       : "Tell me a bit more about what you want to work on, and I will take it from there.";
   }
 
-  return NextResponse.json({ message, proposedActions: proposals, approveIds, trace });
+  return NextResponse.json({
+    message,
+    proposedActions: proposals,
+    approveIds,
+    revised: [...revised].map(([id, args]) => ({ id, args })),
+    trace,
+  });
 }

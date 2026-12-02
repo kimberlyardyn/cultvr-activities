@@ -112,6 +112,8 @@ type Proposal = {
   tool: AgentToolName;
   args: Record<string, unknown>;
   reason?: string;
+  /** Changed by the agent at the student's request. */
+  updated?: boolean;
 };
 export type AgentInsight = {
   id: string;
@@ -335,6 +337,8 @@ export function AgentPanel({
             pending: proposalsRef.current.slice(0, 20).map((p) => ({
               id: p.id,
               summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
+              tool: p.tool,
+              args: p.args,
             })),
             onboarding,
             wrapUp: Boolean(opts?.wrapUp),
@@ -356,9 +360,22 @@ export function AgentPanel({
             )
           : [];
         if (incoming.length) setProposals((cur) => [...cur, ...incoming]);
+        // The student asked to change a card on screen: update it in place.
+        const revisedList = Array.isArray(data.revised)
+          ? (data.revised as Array<{ id: string; args: Record<string, unknown> }>)
+          : [];
+        const revisedById = new Map(revisedList.map((r) => [r.id, r.args]));
+        const current = proposalsRef.current.map((p) =>
+          revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p,
+        );
+        if (revisedById.size) {
+          setProposals((cur) =>
+            cur.map((p) => (revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p)),
+          );
+        }
         // The student asked (by voice or text) to save specific cards.
         const approveIds = new Set(Array.isArray(data.approveIds) ? (data.approveIds as string[]) : []);
-        const toApprove = proposalsRef.current.filter((p) => approveIds.has(p.id));
+        const toApprove = current.filter((p) => approveIds.has(p.id));
         if (toApprove.length) void executeRef.current?.(toApprove, "all");
         return (data.message as string) || null;
       } catch (e) {
