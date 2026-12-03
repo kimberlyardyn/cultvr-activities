@@ -3,6 +3,7 @@
 import {
   AlertCircle,
   BookmarkCheck,
+  BookOpen,
   Check,
   ExternalLink,
   FileText,
@@ -43,6 +44,8 @@ type ChatMessage = {
   trace?: string[];
   spoken?: boolean;
   items?: SavedItem[];
+  /** Admin only: coaching playbooks the agent used for this reply. */
+  playbooks?: string[];
   /** Web pages the agent looked up for this reply. */
   sources?: Array<{ url: string; title: string }>;
 };
@@ -309,6 +312,8 @@ export function AgentPanel({
     endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages, thinking, proposals.length]);
 
+  // Playbooks the agent loaded earlier in this conversation stay loaded.
+  const activePlaybooksRef = useRef<string[]>([]);
   // `send` runs before `execute` is defined, and needs the latest cards.
   const proposalsRef = useRef(proposals);
   const executeRef = useRef<((actions: Proposal[], busyKey: string) => Promise<void>) | null>(null);
@@ -346,6 +351,7 @@ export function AgentPanel({
             })),
             voice: Boolean(opts?.voice),
             tzOffset: new Date().getTimezoneOffset(),
+            activePlaybooks: activePlaybooksRef.current,
             pending: proposalsRef.current.slice(0, 20).map((p) => ({
               id: p.id,
               summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
@@ -358,12 +364,18 @@ export function AgentPanel({
         });
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || "The agent could not respond.");
+        if (Array.isArray(data.activePlaybooks)) {
+          activePlaybooksRef.current = (data.activePlaybooks as unknown[])
+            .filter((id): id is string => typeof id === "string")
+            .slice(-3);
+        }
         setMessages((cur) => [
           ...cur,
           {
             role: "agent",
             text: (data.message as string) || "",
             trace: Array.isArray(data.trace) ? (data.trace as string[]) : undefined,
+            playbooks: Array.isArray(data.playbooksUsed) ? (data.playbooksUsed as string[]) : undefined,
             sources: Array.isArray(data.sources)
               ? (data.sources as Array<{ url: string; title: string }>).filter(
                   (src) => typeof src?.url === "string" && /^https?:\/\//.test(src.url),
@@ -799,6 +811,15 @@ export function AgentPanel({
             <SavedCard items={m.items ?? []} key={i} />
           ) : (
             <div className={m.role === "user" ? "flex justify-end" : "flex flex-col items-start gap-1"} key={i}>
+              {m.role === "agent" && m.playbooks?.length ? (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[color:var(--almanac-rule)] px-2 py-0.5 text-[0.68rem] text-[color:var(--almanac-ink-soft)]"
+                  title="Only you (admin) can see this"
+                >
+                  <BookOpen size={10} />
+                  Using: {m.playbooks.join(", ")} · admin only
+                </span>
+              ) : null}
               {m.role === "agent" && m.trace?.length ? (
                 <div className="flex flex-wrap gap-1.5">
                   {m.trace.map((step, j) => (

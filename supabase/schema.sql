@@ -164,7 +164,12 @@ create table if not exists public.admin_ai_instructions (
   file_name text,
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  -- 'core' is always sent to the agent; a 'playbook' is loaded only when the
+  -- conversation calls for it (see migrations/017_agent_playbooks.sql).
+  kind text not null default 'core' check (kind in ('core', 'playbook')),
+  use_when text,
+  session_types text[] not null default '{}'
 );
 
 create table if not exists public.resume_profiles (

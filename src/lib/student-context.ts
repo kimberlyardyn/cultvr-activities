@@ -110,12 +110,17 @@ export async function buildStudentSessionContext(
 // AI prompt for both chat and the voice coach.
 async function fetchGlobalAdminInstructions(supabase: SupabaseLike): Promise<string> {
   try {
-    const query = supabase
-      .from("admin_ai_instructions")
-      .select("content,created_at") as QueryBuilder<{ content: string }>;
-    const ordered = query.order?.("created_at", { ascending: true });
-    const result = await ordered?.limit?.(25);
-    const rows = result?.data ?? [];
+    // Only "core" guidance is always sent; playbooks load on demand. Falls back
+    // to every row if the playbook columns don't exist yet (migration 017).
+    const read = async (columns: string) => {
+      const query = supabase
+        .from("admin_ai_instructions")
+        .select(columns) as QueryBuilder<{ content: string; kind?: string | null }>;
+      return query.order?.("created_at", { ascending: true })?.limit?.(25);
+    };
+    let result = await read("content,kind,created_at");
+    if (result?.error) result = await read("content,created_at");
+    const rows = (result?.data ?? []).filter((row) => row.kind !== "playbook");
     return rows
       .map((row) => row.content?.trim())
       .filter(Boolean)

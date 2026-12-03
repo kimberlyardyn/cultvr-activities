@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
+import { INSTRUCTION_CHAR_LIMIT } from "@/lib/agent/playbooks";
 import { isAdminEmail } from "@/lib/env";
 import {
   CURRENT_PRIORITY_VALUES,
@@ -1543,8 +1544,32 @@ export async function submitFeedback(
 
 const adminTextInstructionSchema = z.object({
   title: z.string().max(120).optional(),
-  content: z.string().min(2).max(8000),
+  content: z.string().min(2).max(INSTRUCTION_CHAR_LIMIT),
+  kind: z.enum(["core", "playbook"]).optional(),
+  use_when: z.string().max(300).optional(),
+  session_types: z.array(z.string().max(80)).max(20).optional(),
 });
+
+/** Playbook fields shared by the text and document forms. */
+function playbookFields(input: {
+  kind?: string;
+  title?: string | null;
+  use_when?: string;
+  session_types?: string[];
+}) {
+  if (input.kind !== "playbook") return { ok: true as const, fields: {} };
+  if (!input.title?.trim()) {
+    return { ok: false as const, error: "Give the playbook a name (e.g. Essays)." };
+  }
+  return {
+    ok: true as const,
+    fields: {
+      kind: "playbook",
+      use_when: input.use_when?.trim() || null,
+      session_types: (input.session_types ?? []).filter(Boolean),
+    },
+  };
+}
 
 async function getAdminContext() {
   const supabase = await createClient();
@@ -1559,16 +1584,23 @@ async function getAdminContext() {
 export async function listAdminInstructions(): Promise<{
   isAdmin: boolean;
   items: AdminInstruction[];
+  needsMigration?: boolean;
 }> {
   const admin = await getAdminContext();
   if (!admin) return { isAdmin: false, items: [] };
 
+  const full = await admin.supabase
+    .from("admin_ai_instructions")
+    .select("id,source,title,content,file_name,created_at,kind,use_when,session_types")
+    .order("created_at", { ascending: false });
+  if (!full.error) return { isAdmin: true, items: (full.data ?? []) as AdminInstruction[] };
+
+  // Playbook columns missing: the migration hasn't been applied yet.
   const { data } = await admin.supabase
     .from("admin_ai_instructions")
     .select("id,source,title,content,file_name,created_at")
     .order("created_at", { ascending: false });
-
-  return { isAdmin: true, items: (data ?? []) as AdminInstruction[] };
+  return { isAdmin: true, items: (data ?? []) as AdminInstruction[], needsMigration: true };
 }
 
 export async function addAdminTextInstruction(
@@ -1582,11 +1614,14 @@ export async function addAdminTextInstruction(
     return { ok: false as const, error: "Please enter instruction text." };
   }
 
+  const pb = playbookFields(parsed.data);
+  if (!pb.ok) return { ok: false as const, error: pb.error };
   const { error } = await admin.supabase.from("admin_ai_instructions").insert({
     source: "text",
     title: parsed.data.title?.trim() || null,
     content: parsed.data.content.trim(),
     created_by: admin.user.id,
+    ...pb.fields,
   });
 
   if (error) return { ok: false as const, error: error.message };
@@ -1611,17 +1646,29 @@ export async function addAdminDocumentInstruction(formData: FormData) {
   }
 
   const title = value(formData, "title");
+  const pb = playbookFields({
+    kind: value(formData, "kind"),
+    title: title || file.name,
+    use_when: value(formData, "use_when"),
+    session_types: formData.getAll("session_types").map(String),
+  });
+  if (!pb.ok) return { ok: false as const, error: pb.error };
   const { error } = await admin.supabase.from("admin_ai_instructions").insert({
     source: "document",
     title: title || null,
-    content: content.slice(0, 8000),
+    content: content.slice(0, INSTRUCTION_CHAR_LIMIT),
     file_name: file.name,
     created_by: admin.user.id,
+    ...pb.fields,
   });
 
   if (error) return { ok: false as const, error: error.message };
   revalidatePath("/dashboard");
-  return { ok: true as const };
+  return {
+    ok: true as const,
+    // Tell the admin if the file was longer than we keep.
+    truncated: content.length > INSTRUCTION_CHAR_LIMIT,
+  };
 }
 
 // ────────────────────────────────────────────────────────────────────────────
