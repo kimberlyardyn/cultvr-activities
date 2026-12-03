@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Loader2, Mic, Pencil, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, Loader2, Mic, Pencil, Sparkles, Square, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
@@ -219,6 +219,52 @@ const sessionTypes = [
 ] as const;
 
 type SessionId = (typeof sessionTypes)[number]["id"];
+
+// Session picker: one-line descriptions and groupings.
+const SESSION_BLURBS: Record<SessionId, string> = {
+  "general-brainstorm": "Open-ended exploration to surface ideas worth pursuing. A good place to start.",
+  "open-session": "No agenda. Write about whatever's on your mind.",
+  "new-activity": "Plan a project, club or initiative you could start.",
+  "deepen-activity": "Find ways to grow the impact of something you already do.",
+  "achievement-reflection": "Unpack a win: what you did and what it says about you.",
+  "challenge-reflection": "Talk through a setback and what you learned from it.",
+  "academic-exploration": "Dig into subjects you enjoy and what you might study.",
+  "career-exploration": "Connect your interests to real jobs and paths.",
+  "goal-setting": "Turn ideas into goals for this term and this year.",
+  "narrative-mining": "Find the threads that tie your experiences together.",
+  "interview-prep": "Practice answering common interview questions out loud.",
+};
+
+const SESSION_GROUPS: Array<{ title: string; hint: string; ids: SessionId[] }> = [
+  {
+    title: "Explore",
+    hint: "Figure out what you care about and where you might be headed.",
+    ids: ["academic-exploration", "career-exploration", "goal-setting"],
+  },
+  {
+    title: "Build",
+    hint: "Start something new, or take what you already do further.",
+    ids: ["new-activity", "deepen-activity"],
+  },
+  {
+    title: "Reflect & tell your story",
+    hint: "Turn your experiences into material for essays and interviews.",
+    ids: ["achievement-reflection", "challenge-reflection", "narrative-mining", "interview-prep"],
+  },
+];
+
+// "Suggested next": the first of these the student hasn't done yet.
+const SUGGESTION_ORDER: Array<{ id: SessionId; why: string }> = [
+  { id: "goal-setting", why: "Turn what you care about into goals for this term and this year." },
+  { id: "challenge-reflection", why: "It often turns into strong essay material." },
+  { id: "achievement-reflection", why: "Wins you unpack now are easy to write about later." },
+  { id: "narrative-mining", why: "It ties your experiences into one clear story." },
+  { id: "academic-exploration", why: "It helps you figure out what you might study." },
+  { id: "career-exploration", why: "It connects your interests to real paths." },
+  { id: "new-activity", why: "It turns an idea into a real project." },
+  { id: "deepen-activity", why: "It grows the impact of something you already do." },
+  { id: "interview-prep", why: "Practicing out loud makes real interviews much easier." },
+];
 type Session = (typeof sessionTypes)[number];
 type GuidedPanel = "live" | "history";
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -248,6 +294,8 @@ export function GuidedSessionsView({
 }) {
   const [selectedId, setSelectedId] = useState<SessionId>(sessionTypes[0].id);
   const [panel, setPanel] = useState<GuidedPanel>("live");
+  // The picker of session cards, or one session opened full width.
+  const [view, setView] = useState<"picker" | "session">("picker");
   const [mode, setMode] = useState<"live" | "review">("live");
   const [interactionMode, setInteractionMode] = useState<"voice" | "text">("voice");
   const [transcript, setTranscript] = useState("");
@@ -308,6 +356,7 @@ export function GuidedSessionsView({
     setSelectedId("deepen-activity");
     setSelectedActivityId(stashed);
     setPanel("live");
+    setView("session");
     setMode("live");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -342,6 +391,18 @@ export function GuidedSessionsView({
   // prompts — the student just writes and it's saved verbatim as a note.
   const isFreeform = selected.id === "open-session";
   const sessionNotes = notes.filter((note) => note.category.startsWith("Guided:"));
+  // How many times each session type has been saved ("Done 2×").
+  const doneCounts = new Map<string, number>();
+  for (const note of sessionNotes) {
+    const label = note.category.slice("Guided:".length).trim();
+    doneCounts.set(label, (doneCounts.get(label) ?? 0) + 1);
+  }
+  const doneCount = (id: SessionId) =>
+    doneCounts.get(sessionTypes.find((t) => t.id === id)?.label ?? "") ?? 0;
+  const suggestion =
+    SUGGESTION_ORDER.find((s) => doneCount(s.id) === 0) ??
+    [...SUGGESTION_ORDER].sort((a, b) => doneCount(a.id) - doneCount(b.id))[0];
+  const suggestedSession = sessionTypes.find((t) => t.id === suggestion.id) ?? sessionTypes[0];
   const answers: Record<string, string> = {};
   const generatedNoteTitle = `${selected.label}: ${shortDate(new Date().toISOString())}`;
   const [draftNoteTitle, setDraftNoteTitle] = useState<string>(generatedNoteTitle);
@@ -647,6 +708,7 @@ export function GuidedSessionsView({
     const nextSession = sessionTypes.find((item) => item.id === id) ?? sessionTypes[0];
     setSelectedId(id);
     setPanel("live");
+    setView("session");
     setMode("live");
     setInteractionMode("voice");
     setTranscript("");
@@ -679,57 +741,141 @@ export function GuidedSessionsView({
         }
       />
 
-      <div className="flex items-center justify-between gap-4 px-5 pt-5 md:px-9">
-        <div className="inline-flex rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-1">
-          {(["live", "history"] as const).map((p) => (
-            <button
-              className={[
-                "rounded-full px-4 py-2 text-sm font-medium transition",
-                panel === p
-                  ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]"
-                  : "text-[color:var(--almanac-ink-soft)] hover:text-[color:var(--almanac-ink)]",
-              ].join(" ")}
-              key={p}
-              onClick={() => confirmIfDirty(() => setPanel(p))}
-              type="button"
-            >
-              {p === "live" ? "Live" : "History"}
-            </button>
-          ))}
+      {view === "session" && panel === "live" ? (
+        <div className="px-5 pt-5 md:px-9">
+          <button
+            className="inline-flex items-center gap-1.5 rounded-full px-1 py-1 text-sm font-medium text-[color:var(--almanac-ink-soft)] transition hover:text-[color:var(--almanac-ink)]"
+            onClick={() => confirmIfDirty(() => setView("picker"))}
+            type="button"
+          >
+            <ArrowLeft size={15} />
+            All sessions
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="max-w-3xl px-5 pt-5 md:px-9">
+          <p className="text-sm text-[color:var(--almanac-ink-soft)]">
+            Pick what you want to work on. Your coach will guide the conversation.
+          </p>
+          <div className="mt-3 inline-flex rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-1">
+            {(["live", "history"] as const).map((p) => (
+              <button
+                className={[
+                  "rounded-full px-4 py-1.5 text-sm font-medium transition",
+                  panel === p
+                    ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]"
+                    : "text-[color:var(--almanac-ink-soft)] hover:text-[color:var(--almanac-ink)]",
+                ].join(" ")}
+                key={p}
+                onClick={() => setPanel(p)}
+                type="button"
+              >
+                {p === "live" ? "Start" : "Past sessions"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {panel === "history" ? (
         <GuidedNotesPreview activities={activities} awards={awards} notes={sessionNotes} />
       ) : null}
 
+      {panel === "live" && view === "picker" ? (
+        <div className="grid max-w-3xl gap-6 px-5 py-6 md:px-9">
+          {/* Featured: General Brainstorm */}
+          <div className="flex flex-col gap-4 rounded-2xl border-2 border-[color:var(--almanac-butter)] bg-[color:var(--almanac-paper)] p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-serif text-2xl leading-tight">General Brainstorm</h2>
+              <p className="mt-1 text-sm leading-6 text-[color:var(--almanac-ink-soft)]">
+                {SESSION_BLURBS["general-brainstorm"]}
+              </p>
+            </div>
+            <button
+              className="h-10 shrink-0 self-start rounded-lg bg-[color:var(--almanac-ink)] px-4 text-sm font-semibold text-[color:var(--almanac-paper)] transition hover:opacity-90 sm:self-auto"
+              onClick={() => chooseSession("general-brainstorm")}
+              type="button"
+            >
+              Start brainstorm
+            </button>
+          </div>
+
+          {/* Suggested next */}
+          <div className="flex flex-col gap-3 rounded-2xl bg-[color:var(--almanac-ink)] p-5 text-[color:var(--almanac-paper)] sm:flex-row sm:items-center sm:gap-5">
+            <p className="shrink-0 text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-butter)]">
+              Suggested next
+            </p>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-serif text-xl leading-tight">{suggestedSession.label}</h2>
+              <p className="mt-0.5 text-sm leading-5 text-white/75">
+                {doneCount(suggestion.id) === 0 ? "You haven't done one yet. " : "Worth another round. "}
+                {suggestion.why}
+              </p>
+            </div>
+            <button
+              className="h-10 shrink-0 self-start rounded-lg bg-[color:var(--almanac-butter)] px-4 text-sm font-semibold text-[#1F2433] transition hover:opacity-90 sm:self-auto"
+              onClick={() => chooseSession(suggestion.id)}
+              type="button"
+            >
+              Start this
+            </button>
+          </div>
+
+          {SESSION_GROUPS.map((group) => (
+            <section key={group.title}>
+              <h2 className="font-serif text-2xl leading-tight">{group.title}</h2>
+              <p className="mt-0.5 text-sm text-[color:var(--almanac-ink-soft)]">{group.hint}</p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {group.ids.map((id) => {
+                  const session = sessionTypes.find((t) => t.id === id);
+                  if (!session) return null;
+                  const done = doneCount(id);
+                  return (
+                    <button
+                      className="rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4 text-left transition hover:border-[color:var(--almanac-ink-soft)] hover:bg-[color:var(--almanac-paper)]"
+                      key={id}
+                      onClick={() => chooseSession(id)}
+                      type="button"
+                    >
+                      <p className="font-serif text-lg leading-tight">{session.label}</p>
+                      <p className="mt-1 text-sm leading-5 text-[color:var(--almanac-ink-soft)]">
+                        {SESSION_BLURBS[id]}
+                      </p>
+                      {done ? (
+                        <p className="mt-2 text-[0.7rem] font-medium text-[#9A6B1F]">Done {done}×</p>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+
+          {/* Open session */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-dashed border-[color:var(--almanac-butter)] p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-serif text-lg leading-tight">Open Session</h2>
+              <p className="mt-0.5 text-sm text-[color:var(--almanac-ink-soft)]">
+                {SESSION_BLURBS["open-session"]}
+              </p>
+            </div>
+            <button
+              className="h-10 shrink-0 self-start rounded-lg border border-[color:var(--almanac-ink)] px-4 text-sm font-semibold transition hover:bg-black/[0.04] sm:self-auto"
+              onClick={() => chooseSession("open-session")}
+              type="button"
+            >
+              Start open session
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div
         className={[
-          "min-w-0 gap-5 px-5 py-6 md:px-9 xl:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]",
-          panel === "live" ? "grid" : "hidden",
+          "min-w-0 max-w-4xl gap-5 px-5 py-6 md:px-9",
+          panel === "live" && view === "session" ? "grid" : "hidden",
         ].join(" ")}
       >
-        <aside className="grid gap-3 self-start sm:grid-cols-2 xl:grid-cols-1">
-          {sessionTypes.map((session) => {
-            const active = session.id === selected.id;
-            return (
-              <button
-                className={[
-                  "rounded-2xl border p-4 text-left transition",
-                  active
-                    ? "border-[color:var(--almanac-ink)] bg-[color:var(--almanac-paper-deep)]"
-                    : "border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] hover:bg-[color:var(--almanac-paper-deep)]",
-                ].join(" ")}
-                key={session.id}
-                onClick={() => confirmIfDirty(() => chooseSession(session.id))}
-                type="button"
-              >
-                <p className="font-serif text-xl leading-tight">{session.label}</p>
-              </button>
-            );
-          })}
-        </aside>
-
         <section className="grid min-w-0 gap-5">
           <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-ink)] p-5 text-[color:var(--almanac-paper)] md:p-6">
             <div className="flex flex-col-reverse gap-4 xl:flex-row xl:items-start xl:justify-between xl:gap-5">
