@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BookmarkCheck,
   Check,
+  ExternalLink,
   FileText,
   Hand,
   Keyboard,
@@ -42,6 +43,8 @@ type ChatMessage = {
   trace?: string[];
   spoken?: boolean;
   items?: SavedItem[];
+  /** Web pages the agent looked up for this reply. */
+  sources?: Array<{ url: string; title: string }>;
 };
 
 // Voice is the default way to talk to the agent; the student's choice of
@@ -334,7 +337,12 @@ export function AgentPanel({
               role: m.role === "agent" ? "assistant" : "user",
               // Tell the agent what was already saved so it never re-proposes it.
               content:
-                m.role === "result" ? `(I approved these and they're saved: ${m.text})` : m.text,
+                m.role === "result"
+                  ? `(I approved these and they're saved: ${m.text})`
+                  : m.sources?.length
+                    ? // Keep the links so the agent can save them in a note later.
+                      `${m.text}\n(Sources: ${m.sources.map((src) => `${src.title} — ${src.url}`).join("; ")})`.slice(0, 4000)
+                    : m.text,
             })),
             voice: Boolean(opts?.voice),
             pending: proposalsRef.current.slice(0, 20).map((p) => ({
@@ -355,6 +363,11 @@ export function AgentPanel({
             role: "agent",
             text: (data.message as string) || "",
             trace: Array.isArray(data.trace) ? (data.trace as string[]) : undefined,
+            sources: Array.isArray(data.sources)
+              ? (data.sources as Array<{ url: string; title: string }>).filter(
+                  (src) => typeof src?.url === "string" && /^https?:\/\//.test(src.url),
+                )
+              : undefined,
           },
         ]);
         const incoming = Array.isArray(data.proposedActions)
@@ -809,6 +822,32 @@ export function AgentPanel({
                 {m.spoken && <Mic aria-label="Spoken" className="-mt-0.5 mr-1.5 inline opacity-70" size={12} />}
                 {m.text}
               </p>
+              {m.role === "agent" && m.sources?.length ? (
+                <div className="flex max-w-[85%] flex-wrap gap-1.5">
+                  {m.sources.map((src) => {
+                    let host = src.url;
+                    try {
+                      host = new URL(src.url).hostname.replace(/^www\./, "");
+                    } catch {
+                      // keep the raw url
+                    }
+                    return (
+                      <a
+                        className="inline-flex max-w-full items-center gap-1 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-2.5 py-1 text-[0.7rem] text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+                        href={src.url}
+                        key={src.url}
+                        rel="noopener noreferrer"
+                        target="_blank"
+                        title={src.url}
+                      >
+                        <ExternalLink className="shrink-0" size={11} />
+                        <span className="truncate">{src.title === src.url ? host : src.title}</span>
+                        <span className="shrink-0 text-[color:var(--almanac-ink-soft)]">· {host}</span>
+                      </a>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           ))
         )}
