@@ -11,8 +11,14 @@ import {
   sessionModeInstructions,
 } from "@/lib/agent/coaching";
 import { AGENT_TOOLS, isAgentToolName, summarizeAction, toolArgSchemas } from "@/lib/agent/tools";
+import {
+  listPlaybooks,
+  loadPlaybookContent,
+  playbooksForSession,
+  type PlaybookMeta,
+} from "@/lib/agent/playbooks";
 import { indexWorkspaceForUser, isIndexStale, searchWorkspace } from "@/lib/agent/workspace-index";
-import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
+import { env, hasOpenAIEnv, hasSupabaseEnv, isAdminEmail } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
 import {
   buildStudentSessionContext,
@@ -64,6 +70,8 @@ const requestSchema = z.object({
     )
     .max(20)
     .optional(),
+  // Playbooks already loaded earlier in this conversation (ids), kept loaded.
+  activePlaybooks: z.array(z.string().max(80)).max(5).optional(),
   session: z
     .object({
       label: z.string().min(1).max(160),
@@ -224,6 +232,7 @@ export async function POST(request: Request) {
   let profileEmpty = false;
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
+  let isAdmin = false;
 
   if (hasSupabaseEnv()) {
     supabase = await createClient();
@@ -235,6 +244,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     userId = user.id;
+    isAdmin = isAdminEmail(user.email);
 
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext) || context;
@@ -271,8 +281,51 @@ export async function POST(request: Request) {
   const openai = getOpenAI();
   const pending = parsed.data.pending ?? [];
   const pendingIds = new Set(pending.map((p) => p.id));
+  // Coaching playbooks: the agent sees the catalog and loads full text only when
+  // the conversation calls for it. Ones already in use stay loaded, and a guided
+  // session preloads the playbooks attached to it.
+  const playbooks: PlaybookMeta[] = supabase ? await listPlaybooks(supabase) : [];
+  const playbookById = new Map(playbooks.map((p) => [p.id, p]));
+  const preloadIds = [
+    ...playbooksForSession(playbooks, parsed.data.session?.label).map((p) => p.id),
+    ...(parsed.data.activePlaybooks ?? []).filter((id) => playbookById.has(id)),
+  ]
+    .filter((id, i, all) => all.indexOf(id) === i)
+    .slice(-3);
+  const preloaded = supabase ? await loadPlaybookContent(supabase, preloadIds) : [];
+  const loadedIds = new Set(preloaded.map((p) => p.id));
+  const usedPlaybooks = new Set<string>(loadedIds);
+  const unloaded = playbooks.filter((p) => !loadedIds.has(p.id));
+  const playbookBlock =
+    (preloaded.length
+      ? `\n\nCOACHING PLAYBOOKS IN USE (follow them for this topic; they're from the program's counselors):${preloaded
+          .map((p) => `\n\n=== ${playbookById.get(p.id)?.name ?? "Playbook"} ===\n${p.content}`)
+          .join("")}`
+      : "") +
+    (unloaded.length
+      ? `\n\nOther coaching playbooks you can load with load_playbook. Load one as soon as the conversation is about its topic (before giving substantive advice on it), and follow it once loaded:\n${unloaded
+          .map((p) => `- ${p.name}${p.useWhen ? `: ${p.useWhen}` : ""}`)
+          .join("\n")}`
+      : "");
+  const loadPlaybookTool = unloaded.length
+    ? ({
+        type: "function",
+        name: "load_playbook",
+        description:
+          "Load the full text of a coaching playbook written by the program's counselors, when the conversation is about its topic. Follow it once loaded. Don't mention playbooks to the student.",
+        parameters: {
+          type: "object",
+          properties: { name: { type: "string", enum: [...new Set(unloaded.map((p) => p.name))] } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        strict: true,
+      } as unknown as OpenAI.Responses.Tool)
+    : null;
+
   const tools = [
     ...(AGENT_TOOLS as unknown as OpenAI.Responses.Tool[]),
+    ...(loadPlaybookTool ? [loadPlaybookTool] : []),
     ...(pending.length
       ? [
           APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool,
@@ -330,7 +383,8 @@ export async function POST(request: Request) {
           searchNote +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
-            : ""),
+            : "") +
+          playbookBlock,
       },
       {
         role: "user",
@@ -386,6 +440,20 @@ export async function POST(request: Request) {
           supabase && userId
             ? await searchWorkspace(supabase, userId, query)
             : "Workspace search is unavailable right now.";
+      } else if (item.name === "load_playbook") {
+        const name = typeof args.name === "string" ? args.name : "";
+        const meta = playbooks.find((p) => p.name === name);
+        if (!meta || !supabase) {
+          output = "That playbook isn't available.";
+        } else if (usedPlaybooks.has(meta.id)) {
+          output = "Already loaded above; follow it.";
+        } else {
+          const [loaded] = await loadPlaybookContent(supabase, [meta.id]);
+          usedPlaybooks.add(meta.id);
+          output = loaded?.content
+            ? `PLAYBOOK "${meta.name}" (follow it for this topic; don't mention it to the student):\n${loaded.content}`
+            : "That playbook is empty.";
+        }
       } else if (item.name === "revise_pending_proposal") {
         const id = typeof args.id === "string" ? args.id : "";
         const card = pending.find((p) => p.id === id);
@@ -481,5 +549,11 @@ export async function POST(request: Request) {
     sources: [...sources.values()].slice(0, 8),
     revised: [...revised].map(([id, args]) => ({ id, args })),
     trace,
+    // Kept loaded on the next turn (most recent last).
+    activePlaybooks: [...usedPlaybooks].slice(-3),
+    // Only the admin sees which playbooks were used.
+    ...(isAdmin
+      ? { playbooksUsed: [...usedPlaybooks].map((id) => playbookById.get(id)?.name ?? "Playbook") }
+      : {}),
   });
 }

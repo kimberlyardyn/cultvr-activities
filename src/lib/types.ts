@@ -184,6 +184,10 @@ export type AdminInstruction = {
   content: string;
   file_name: string | null;
   created_at: string;
+  /** 'core' is always used; a 'playbook' loads only when relevant. */
+  kind?: "core" | "playbook";
+  use_when?: string | null;
+  session_types?: string[];
 };
 
 export type PersonalizedSessionPlan = {
