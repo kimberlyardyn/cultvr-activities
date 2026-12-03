@@ -23,6 +23,15 @@ import { createClient } from "@/lib/supabase/server";
 export const maxDuration = 60;
 
 const MAX_STEPS = 4;
+// Web searches cost extra, so each student gets this many per day.
+const WEB_SEARCH_DAILY_LIMIT = 10;
+
+/** Midnight in the student's time zone (offset from getTimezoneOffset()), as ISO. */
+function startOfStudentDay(tzOffsetMinutes: number) {
+  const local = new Date(Date.now() - tzOffsetMinutes * 60_000);
+  local.setUTCHours(0, 0, 0, 0);
+  return new Date(local.getTime() + tzOffsetMinutes * 60_000).toISOString();
+}
 
 const requestSchema = z.object({
   messages: z
@@ -35,6 +44,8 @@ const requestSchema = z.object({
     .min(1)
     .max(40),
   voice: z.boolean().optional(),
+  // Student's clock (Date#getTimezoneOffset), so the daily search limit resets at their midnight.
+  tzOffset: z.number().int().min(-840).max(840).optional(),
   // Guided Session mode: the session's label and its coaching script/focus.
   // Student chose "talk it through" to build an empty profile.
   onboarding: z.boolean().optional(),
@@ -262,7 +273,6 @@ export async function POST(request: Request) {
   const pendingIds = new Set(pending.map((p) => p.id));
   const tools = [
     ...(AGENT_TOOLS as unknown as OpenAI.Responses.Tool[]),
-    { type: "web_search" } as OpenAI.Responses.Tool,
     ...(pending.length
       ? [
           APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool,
@@ -270,6 +280,30 @@ export async function POST(request: Request) {
         ]
       : []),
   ];
+  // Daily web-search allowance, counted from the agent activity log.
+  let searchesLeft = WEB_SEARCH_DAILY_LIMIT;
+  if (supabase && userId) {
+    const { count, error } = await supabase
+      .from("agent_actions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("tool", "web_search")
+      .gte("created_at", startOfStudentDay(parsed.data.tzOffset ?? 0));
+    if (error) console.error("Web search count failed:", error.message);
+    else searchesLeft = Math.max(0, WEB_SEARCH_DAILY_LIMIT - (count ?? 0));
+  }
+  // Web search is offered only while searches remain, capped per response.
+  const searchOptions = () =>
+    searchesLeft > 0
+      ? {
+          tools: [...tools, { type: "web_search" } as OpenAI.Responses.Tool],
+          max_tool_calls: Math.min(searchesLeft, 3),
+        }
+      : { tools };
+  const searchNote =
+    searchesLeft > 0
+      ? `\n\nWeb searches left today: ${searchesLeft} of ${WEB_SEARCH_DAILY_LIMIT}. Search only when the question really needs current, real-world information, and cover related lookups in one search.`
+      : `\n\nWEB SEARCH LIMIT: the student has used all ${WEB_SEARCH_DAILY_LIMIT} web searches for today, so you can't search the web right now. If they ask you to look something up, say you've reached today's limit of ${WEB_SEARCH_DAILY_LIMIT} searches and can search again tomorrow. You may mention well-known options from general knowledge, clearly saying they aren't freshly checked, and never invent details or deadlines.`;
   const pendingBlock = pending.length
     ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; or ask you to change one — then call revise_pending_proposal; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}${p.args ? `\n  current details: ${JSON.stringify(p.args).slice(0, 1200)}` : ""}`).join("\n")}`
     : "";
@@ -277,7 +311,7 @@ export async function POST(request: Request) {
   let response = await openai.responses.create({
     model: env.openaiModel,
     tool_choice: "auto",
-    tools,
+    ...searchOptions(),
     input: [
       {
         role: "system",
@@ -293,6 +327,7 @@ export async function POST(request: Request) {
               ? EMPTY_PROFILE_HINT
               : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
+          searchNote +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
             : ""),
@@ -316,11 +351,15 @@ export async function POST(request: Request) {
   const revised = new Map<string, Record<string, unknown>>();
   let message = replyText(response);
   const sources = new Map<string, Source>();
+  const searchQueries: string[] = [];
   const noteSearches = (r: OpenAI.Responses.Response) => {
     for (const item of r.output ?? []) {
       if (item.type !== "web_search_call") continue;
       const action = (item as { action?: { type?: string; query?: string } }).action;
-      trace.push(action?.type === "search" && action.query ? `Searched the web: ${action.query}` : "Searched the web");
+      const query = action?.type === "search" && action.query ? action.query : "";
+      trace.push(query ? `Searched the web: ${query}` : "Searched the web");
+      searchQueries.push(query);
+      searchesLeft = Math.max(0, searchesLeft - 1);
     }
     for (const src of citedSources(r)) {
       // Drop tracking params so the same page isn't listed twice.
@@ -398,7 +437,7 @@ export async function POST(request: Request) {
     response = await openai.responses.create({
       model: env.openaiModel,
       tool_choice: "auto",
-      tools,
+      ...searchOptions(),
       previous_response_id: response.id,
       input: outputs,
     });
@@ -408,6 +447,27 @@ export async function POST(request: Request) {
   }
 
   message = stripLinks(message);
+
+  // Count this turn's searches toward the daily limit.
+  if (searchQueries.length) {
+    trace.push(
+      searchesLeft > 0
+        ? `${searchesLeft} web search${searchesLeft === 1 ? "" : "es"} left today`
+        : "Daily web search limit reached",
+    );
+    if (supabase && userId) {
+      const { error } = await supabase.from("agent_actions").insert(
+        searchQueries.map((query) => ({
+          user_id: userId,
+          tool: "web_search",
+          args: { query },
+          status: "executed",
+          result: "Searched the web",
+        })),
+      );
+      if (error) console.error("Web search log failed:", error.message);
+    }
+  }
   if (!message.trim()) {
     message = proposals.length
       ? "Here is what I would suggest. Approve anything useful, or tell me what is actually on your mind."

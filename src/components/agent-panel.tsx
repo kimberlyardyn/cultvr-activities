@@ -345,6 +345,7 @@ export function AgentPanel({
                     : m.text,
             })),
             voice: Boolean(opts?.voice),
+            tzOffset: new Date().getTimezoneOffset(),
             pending: proposalsRef.current.slice(0, 20).map((p) => ({
               id: p.id,
               summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
