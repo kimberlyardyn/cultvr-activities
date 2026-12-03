@@ -151,7 +151,7 @@ const WRAP_UP_TEXT = "Let's wrap up. What should we save from this conversation?
 const ALSO_IN: Partial<Record<AgentToolName, { tab: string; label: string }>> = {
   create_goal: { tab: "action-plan", label: "Action Plan" },
   create_task: { tab: "action-plan", label: "Action Plan" },
-  create_note: { tab: "timeline", label: "Timeline" },
+  create_note: { tab: "notes", label: "Notes" },
 };
 
 /** Inline confirmation of what was just saved — full content, right in the chat. */

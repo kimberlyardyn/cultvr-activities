@@ -16,6 +16,7 @@ import {
   ListTodo,
   Settings,
   Sparkles,
+  StickyNote,
   Sun,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -37,6 +38,7 @@ import { GoalDeleteButton, nextHidden } from "@/components/goal-delete-button";
 import { DashboardView } from "@/components/dashboard-view";
 import { DiscoverView } from "@/components/discover-view";
 import { GuidedSessionsView } from "@/components/guided-sessions-view";
+import { NotesView } from "@/components/notes-view";
 import { TimelineBoard } from "@/components/timeline-board";
 import type {
   Activity,
@@ -67,6 +69,7 @@ type Tab =
   | "goals"
   | "sessions"
   | "action-plan"
+  | "notes"
   | "timeline";
 
 type AlmanacWorkspaceProps = {
@@ -117,6 +120,7 @@ const nav = [
   { id: "overview", label: "Dashboard", icon: BookOpen },
   { id: "sessions", label: "Guided Session", icon: NotebookPen },
   { id: "action-plan", label: "Action Plan", icon: ListTodo },
+  { id: "notes", label: "Notes", icon: StickyNote },
   { id: "timeline", label: "Timeline", icon: CalendarClock },
   { id: "discover", label: "Discover", icon: Compass },
 ] satisfies Array<{ id: Tab; label: string; icon: typeof BookOpen }>;
@@ -146,6 +150,7 @@ export function AlmanacWorkspace({
       initialTab === "activities" ||
       initialTab === "goals" ||
       initialTab === "action-plan" ||
+      initialTab === "notes" ||
       initialTab === "timeline" ||
       initialTab === "discover"
       ? initialTab
@@ -291,6 +296,7 @@ export function AlmanacWorkspace({
         next === "activities" ||
         next === "goals" ||
         next === "action-plan" ||
+        next === "notes" ||
         next === "timeline" ||
         next === "discover"
       ) {
@@ -497,11 +503,11 @@ export function AlmanacWorkspace({
               weeklyChallenges={weeklyChallenges}
             />
           ) : null}
+          {tab === "notes" ? <NotesView activities={activities} awards={awards} notes={notes} /> : null}
           {tab === "timeline" ? (
             <TimelineView
               activities={activities}
               awards={awards}
-              notes={notes}
               goals={goals}
               ownerName={firstName}
               weeklyChallenges={weeklyChallenges}
@@ -1341,14 +1347,12 @@ function GoalsView({ goals: allGoals }: { goals: Goal[] }) {
 function TimelineView({
   activities,
   awards,
-  notes,
   goals,
   ownerName,
   weeklyChallenges,
 }: {
   activities: Activity[];
   awards: Award[];
-  notes: Note[];
   goals: Goal[];
   ownerName: string;
   weeklyChallenges: WeeklyChallenge[];
@@ -1357,7 +1361,7 @@ function TimelineView({
     <Scrollable>
       <PageHeader
         eyebrow="grades 9 → 12"
-        description="Everything you add — activities, awards, and achievements on the left; notes, brainstorms, and weekly challenges on the right — lands here automatically, organized by date. Scroll to see your full history, filter by date range, or export a timeframe as a PDF."
+        description="Your major achievements and milestones: activities, awards, and goals you've reached on the left; completed challenges on the right, organized by date. Filter by date range or export a timeframe as a PDF. Notes live on the Notes page."
         title={
           <>
             Your{" "}
@@ -1370,7 +1374,6 @@ function TimelineView({
       <TimelineBoard
         activities={activities}
         awards={awards}
-        notes={notes}
         goals={goals}
         ownerName={ownerName}
         weeklyChallenges={weeklyChallenges}

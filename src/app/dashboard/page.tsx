@@ -23,6 +23,7 @@ const dashboardTabs = new Set([
   "overview",
   "sessions",
   "action-plan",
+  "notes",
   "activities",
   "goals",
   "timeline",

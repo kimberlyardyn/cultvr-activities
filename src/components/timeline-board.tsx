@@ -2,13 +2,11 @@
 
 import {
   Award as AwardIcon,
-  BookOpen,
   Calendar,
   CheckCircle2,
   ChevronDown,
   Download,
   Pencil,
-  Sparkles,
   Target,
   Trash2,
   Trophy,
@@ -37,7 +35,6 @@ import type {
 type Props = {
   activities: Activity[];
   awards: Award[];
-  notes: Note[];
   goals: Goal[];
   ownerName: string;
   weeklyChallenges: WeeklyChallenge[];
@@ -71,13 +68,11 @@ type TimelineItem = {
 const COLOR_ACTIVITY = "#4e5b7a";
 const COLOR_AWARD = "#d27b57";
 const COLOR_ACHIEVEMENT = "#7a9e7a";
-const COLOR_NOTE = "#efc97a";
 const COLOR_CHALLENGE = "#9b7ab8";
 
 export function TimelineBoard({
   activities,
   awards,
-  notes,
   goals,
   ownerName,
   weeklyChallenges,
@@ -143,24 +138,8 @@ export function TimelineBoard({
           editable: false,
         })),
 
-      // RIGHT — reflections & intentions
-      ...notes.map((n): TimelineItem => {
-        const isBrainstorm = /brainstorm|idea/i.test(n.category ?? "");
-        return {
-          kind: "note",
-          side: "right",
-          id: n.id,
-          date: n.updated_at ?? n.created_at,
-          title: n.title || "Untitled note",
-          summary: n.body,
-          label: isBrainstorm ? "Brainstorm" : "Note",
-          icon: isBrainstorm ? Sparkles : BookOpen,
-          color: COLOR_NOTE,
-          raw: n,
-          editable: true,
-        };
-      }),
-      ...weeklyChallenges.map((c): TimelineItem => ({
+      // RIGHT — completed challenges (notes live on the Notes page)
+      ...weeklyChallenges.filter((c) => c.status === "completed").map((c): TimelineItem => ({
         kind: "challenge",
         side: "right",
         id: c.id,
@@ -227,7 +206,7 @@ export function TimelineBoard({
     return Array.from(map.entries()).sort(([a], [b]) =>
       a < b ? 1 : a > b ? -1 : 0,
     );
-  }, [activities, awards, notes, goals, weeklyChallenges, fromDate, toDate, query]);
+  }, [activities, awards, goals, weeklyChallenges, fromDate, toDate, query]);
 
   const handleDelete = useCallback((item: TimelineItem) => {
     if (!item.editable) return;
@@ -400,7 +379,7 @@ export function TimelineBoard({
           ←&nbsp;day&nbsp;→
         </span>
         <p className="text-left text-[0.6rem] uppercase tracking-[0.18em] text-[color:var(--almanac-ink-soft)]">
-          Notes · Brainstorms · Challenges
+          Completed challenges
         </p>
       </div>
 
@@ -421,7 +400,7 @@ export function TimelineBoard({
           <p className="py-10 text-center text-sm text-[color:var(--almanac-ink-soft)]">
             {query || fromDate || toDate
               ? "No entries match your search. Try a different keyword or date range."
-              : "Nothing here yet. Add an activity, award, note, or challenge — and it will appear on your timeline automatically."}
+              : "Nothing here yet. Add an activity or award, or reach a goal, and it will appear on your timeline automatically."}
           </p>
         ) : (
           <div className="flex gap-4">

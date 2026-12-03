@@ -122,7 +122,7 @@ export const WRITE_TOOLS = [
         },
         category: {
           type: "string",
-          description: "Optional category, e.g. Reflection, Essay Idea, Planning. Defaults to Reflection.",
+          description: "Optional category: Research (things you looked up, with links), Brainstorm, Essay Idea, Planning, or Reflection. Defaults to Reflection.",
         },
         reason: reasonParam,
       },
