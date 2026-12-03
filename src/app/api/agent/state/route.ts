@@ -57,6 +57,7 @@ export async function GET() {
     .from("agent_actions")
     .select("id,tool,args,reason,status,result,created_at")
     .eq("user_id", user.id)
+    .neq("tool", "web_search") // search usage is only kept for the daily limit
     .order("created_at", { ascending: false })
     .limit(10);
 
