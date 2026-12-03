@@ -24,11 +24,13 @@ const END_OF_TURN_MS = 1300; // silence after speech that ends the turn
 const NO_SPEECH_MS = 9000; // give up on a turn if nothing is said
 const MAX_TURN_MS = 60_000; // hard cap per turn
 const MAX_SILENT_TURNS = 2; // pause the conversation after this many empty turns
-// Barge-in: louder than normal speech detection (echo cancellation leaves some
-// of the agent's own voice), sustained, and not in the first moment of a reply.
-const BARGE_IN_RMS = 0.06;
-const BARGE_IN_MS = 280;
-const BARGE_IN_GRACE_MS = 500;
+// Barge-in: the student's voice must clearly stand out from whatever of the
+// agent's own voice leaks back into the mic (tracked as a running baseline),
+// stay up briefly, and not come in the first moment of a reply.
+const BARGE_IN_FLOOR = 0.018; // never trigger below this
+const BARGE_IN_RATIO = 2.2; // ...or below this multiple of the leak baseline
+const BARGE_IN_MS = 200; // total loud time needed (speech comes in bursts)
+const BARGE_IN_GRACE_MS = 350;
 
 const PCM_SAMPLE_RATE = 24000; // OpenAI "pcm" speech: 24 kHz, 16-bit, mono
 const MIN_CHUNK_SAMPLES = 2400; // queue audio in ~0.1s slices
@@ -216,26 +218,35 @@ export function useVoiceConversation({
     if (bargeRafRef.current) cancelAnimationFrame(bargeRafRef.current);
     const samples = new Float32Array(analyser.fftSize);
     let startedAt = 0;
-    let loudSince = 0;
+    let lastAt = 0;
+    // Loud time adds up across syllables and drains slowly in the gaps, so
+    // ordinary bursty speech counts, but a single cough or click doesn't.
+    let loudMs = 0;
+    let baseline = 0.004;
     const tick = (now: number) => {
       if (!current() || analyserRef.current !== analyser) {
         bargeRafRef.current = null;
         return;
       }
       if (!startedAt) startedAt = now;
+      const dt = lastAt ? Math.min(now - lastAt, 100) : 0;
+      lastAt = now;
       analyser.getFloatTimeDomainData(samples);
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
-      if (now - startedAt > BARGE_IN_GRACE_MS && rms > BARGE_IN_RMS) {
-        if (!loudSince) loudSince = now;
-        if (now - loudSince >= BARGE_IN_MS) {
+      const threshold = Math.max(BARGE_IN_FLOOR, baseline * BARGE_IN_RATIO);
+      const loud = rms > threshold;
+      // Learn the leak level from quieter frames only, so the student's own
+      // voice doesn't raise the bar while they're talking over the agent.
+      if (!loud) baseline = baseline * 0.97 + rms * 0.03;
+      if (now - startedAt > BARGE_IN_GRACE_MS) {
+        loudMs = loud ? loudMs + dt : Math.max(0, loudMs - dt * 0.4);
+        if (loudMs >= BARGE_IN_MS) {
           bargeRafRef.current = null;
           interrupt(true);
           return;
         }
-      } else {
-        loudSince = 0;
       }
       bargeRafRef.current = requestAnimationFrame(tick);
     };

@@ -5,6 +5,7 @@ import {
   BookmarkCheck,
   Check,
   FileText,
+  Hand,
   Keyboard,
   Lightbulb,
   ListChecks,
@@ -402,6 +403,7 @@ export function AgentPanel({
     voiceStop();
   }, [voiceStop]);
   const voiceOn = voice.phase !== "off";
+  const speaking = voice.phase === "speaking";
 
   function pauseVoice() {
     voiceStop();
@@ -936,10 +938,10 @@ export function AgentPanel({
             {voice.phase === "speaking" && (
               <button
                 className="rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
-                onClick={() => voice.interrupt()}
+                onClick={stopVoice}
                 type="button"
               >
-                Interrupt · or just start talking
+                End
               </button>
             )}
             <button
@@ -973,16 +975,36 @@ export function AgentPanel({
       {inputMode === "voice" ? (
         <div className="flex items-center gap-3">
           <button
-            aria-label={voiceOn ? "End voice conversation" : paused ? "Resume conversation" : "Tap to talk"}
+            aria-label={
+              speaking
+                ? "Interrupt and talk"
+                : voiceOn
+                  ? "End voice conversation"
+                  : paused
+                    ? "Resume conversation"
+                    : "Tap to talk"
+            }
             className={[
               "relative inline-flex shrink-0 items-center justify-center rounded-full transition",
               compact ? "size-12" : "size-14",
-              voiceOn
+              speaking
+                ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] hover:opacity-90"
+                : voiceOn
                 ? "bg-[#c4697a] text-white hover:opacity-90"
                 : "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] shadow-[0_8px_24px_rgba(31,36,51,0.25)] hover:opacity-90",
             ].join(" ")}
-            onClick={voiceOn ? stopVoice : paused ? resumeVoice : startVoice}
-            title={voiceOn ? "End voice conversation" : paused ? "Resume conversation" : "Tap to talk"}
+            onClick={
+              speaking ? () => voice.interrupt() : voiceOn ? stopVoice : paused ? resumeVoice : startVoice
+            }
+            title={
+              speaking
+                ? "Interrupt and talk"
+                : voiceOn
+                  ? "End voice conversation"
+                  : paused
+                    ? "Resume conversation"
+                    : "Tap to talk"
+            }
             type="button"
           >
             {!voiceOn && fresh ? (
@@ -991,7 +1013,9 @@ export function AgentPanel({
                 className="absolute inset-0 animate-ping rounded-full bg-[color:var(--almanac-ink)] opacity-15"
               />
             ) : null}
-            {voiceOn ? (
+            {speaking ? (
+              <Hand size={compact ? 20 : 22} />
+            ) : voiceOn ? (
               <Square size={18} />
             ) : paused ? (
               <Play size={compact ? 20 : 22} />
@@ -1001,10 +1025,12 @@ export function AgentPanel({
           </button>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-[color:var(--almanac-ink)]">
-              {voiceOn ? "Voice conversation on" : paused ? "Paused" : "Tap to talk"}
+              {speaking ? "Tap to interrupt" : voiceOn ? "Voice conversation on" : paused ? "Paused" : "Tap to talk"}
             </p>
             <p className="text-xs text-[color:var(--almanac-ink-soft)]">
-              {voiceOn
+              {speaking
+                ? "Or just start talking. I'll stop and listen."
+                : voiceOn
                 ? "Pause anytime, or tap the red button to end."
                 : paused
                   ? "Tap to pick up where you left off."
