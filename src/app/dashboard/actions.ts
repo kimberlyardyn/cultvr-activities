@@ -234,22 +234,25 @@ export async function updateNote(formData: FormData) {
   const id = value(formData, "id");
   const title = value(formData, "title");
   const body = value(formData, "body");
+  const category = value(formData, "category").slice(0, 40);
   if (!id) return;
   // The timeline shows notes by updated_at ?? created_at, so when the user
   // explicitly picks a timeline date, set both to that day (otherwise a normal
   // edit would bump the note to "today").
   const timelineIso = timelineDateToIso(value(formData, "timeline_date"));
-  await supabase
+  const { error } = await supabase
     .from("notes")
     .update({
       ...(title ? { title } : {}),
       ...(body ? { body } : {}),
+      ...(category.length >= 2 ? { category } : {}),
       ...(timelineIso
         ? { created_at: timelineIso, updated_at: timelineIso }
         : { updated_at: new Date().toISOString() }),
     })
     .eq("id", id)
     .eq("user_id", user.id);
+  if (error) throw new Error(error.message);
   revalidatePath("/dashboard");
 }
 
@@ -257,7 +260,8 @@ export async function deleteNote(formData: FormData) {
   const { supabase, user } = await requireUser();
   const id = value(formData, "id");
   if (!id) return;
-  await supabase.from("notes").delete().eq("id", id).eq("user_id", user.id);
+  const { error } = await supabase.from("notes").delete().eq("id", id).eq("user_id", user.id);
+  if (error) throw new Error(error.message);
   revalidatePath("/dashboard");
 }
 
@@ -269,7 +273,8 @@ export async function createNote(formData: FormData) {
     category: value(formData, "category") || "Reflection",
   });
 
-  await supabase.from("notes").insert({ ...parsed, user_id: user.id });
+  const { error } = await supabase.from("notes").insert({ ...parsed, user_id: user.id });
+  if (error) throw new Error(error.message);
   revalidatePath("/dashboard");
 }
 
