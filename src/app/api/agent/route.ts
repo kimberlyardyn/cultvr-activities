@@ -65,7 +65,7 @@ const VOICE_ADDENDUM = `
 
 VOICE MODE: the student is talking to you out loud and your reply will be spoken aloud.
 - Reply in 1-3 short, natural spoken sentences (under about 60 words). It is a conversation, not a report.
-- No lists, markdown, symbols, links, or reading out dates digit by digit.
+- No lists, markdown, symbols, links, or reading out dates digit by digit. If you looked something up, name the options briefly and say the links are on their screen.
 - If you propose actions, do not read the details out; say something like "I've put a couple of suggestions on your screen — tap to save them, or just tell me which ones." The cards carry the details.
 - End with one easy question or invitation so the student knows it's their turn.`;
 
@@ -89,6 +89,7 @@ Rules:
 - When you ask what they would like to work on, offer a short menu that includes goal setting, e.g. college applications, activities, essays, setting goals for yourself, or something else.
 - When the student signals they are done (thanks, bye, that's all), before saying goodbye ask whether they'd like to save what you covered. If they say yes, propose every concrete thing worth keeping from the conversation that isn't already saved.
 - If you lack the context to be specific, search first; if it's still missing, ask instead of inventing details.
+- You can search the web with web_search. When the student asks about real-world opportunities or resources (nonprofits, volunteering, programs, summer programs, internships, scholarships, competitions, colleges' requirements or deadlines), look them up and give 3-5 real, current options: the name, one line on what it is and why it fits them, and any deadline or eligibility you found. Never hand them a note that just tells them to go research it themselves. Prefer official and reputable sources, and don't invent organizations, details, or deadlines. Links are shown to the student automatically below your reply, so don't paste URLs. If they want to keep any, propose a create_note listing them with their links, or a create_task for a concrete next step.
 - Keep your written reply warm, concrete, and under about 140 words: briefly say what you found and what you are proposing. The proposal cards carry the details.`;
 
 // Handled here, not by the execute route: the client approves these cards
@@ -132,6 +133,33 @@ const REVISE_PENDING_TOOL = {
     required: ["id", "changes"],
   },
 } as const;
+
+type Source = { url: string; title: string };
+
+/** Web sources the model cited in this response. */
+function citedSources(response: OpenAI.Responses.Response): Source[] {
+  const out: Source[] = [];
+  for (const item of response.output ?? []) {
+    if (item.type !== "message") continue;
+    for (const part of item.content) {
+      if (part.type !== "output_text") continue;
+      for (const a of part.annotations ?? []) {
+        if (a.type === "url_citation") out.push({ url: a.url, title: a.title || a.url });
+      }
+    }
+  }
+  return out;
+}
+
+/** Inline citation markdown reads badly as plain text (and when spoken);
+ *  sources are shown separately, so keep just the words. */
+function stripLinks(text: string) {
+  return text
+    .replace(/\s*\(\[[^\]]*\]\(https?:\/\/[^)\s]+\)\)/g, "")
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, "$1")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+}
 
 /** The model's final reply text. If it wrote more than one draft in a single
  *  response, keep only the last one instead of joining them together. */
@@ -234,6 +262,7 @@ export async function POST(request: Request) {
   const pendingIds = new Set(pending.map((p) => p.id));
   const tools = [
     ...(AGENT_TOOLS as unknown as OpenAI.Responses.Tool[]),
+    { type: "web_search" } as OpenAI.Responses.Tool,
     ...(pending.length
       ? [
           APPROVE_PENDING_TOOL as unknown as OpenAI.Responses.Tool,
@@ -286,6 +315,20 @@ export async function POST(request: Request) {
   // Revised cards: the latest full args per card id.
   const revised = new Map<string, Record<string, unknown>>();
   let message = replyText(response);
+  const sources = new Map<string, Source>();
+  const noteSearches = (r: OpenAI.Responses.Response) => {
+    for (const item of r.output ?? []) {
+      if (item.type !== "web_search_call") continue;
+      const action = (item as { action?: { type?: string; query?: string } }).action;
+      trace.push(action?.type === "search" && action.query ? `Searched the web: ${action.query}` : "Searched the web");
+    }
+    for (const src of citedSources(r)) {
+      // Drop tracking params so the same page isn't listed twice.
+      const key = src.url.replace(/[?&]utm_[^&]+/g, "");
+      if (!sources.has(key)) sources.set(key, { ...src, url: key });
+    }
+  };
+  noteSearches(response);
 
   // Orchestration loop: execute read tools, collect write proposals, and feed
   // every tool result back until the model answers in plain text.
@@ -359,10 +402,12 @@ export async function POST(request: Request) {
       previous_response_id: response.id,
       input: outputs,
     });
+    noteSearches(response);
     const next = replyText(response);
     if (next) message = next;
   }
 
+  message = stripLinks(message);
   if (!message.trim()) {
     message = proposals.length
       ? "Here is what I would suggest. Approve anything useful, or tell me what is actually on your mind."
@@ -373,6 +418,7 @@ export async function POST(request: Request) {
     message,
     proposedActions: proposals,
     approveIds,
+    sources: [...sources.values()].slice(0, 8),
     revised: [...revised].map(([id, args]) => ({ id, args })),
     trace,
   });
