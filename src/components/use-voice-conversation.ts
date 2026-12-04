@@ -84,8 +84,12 @@ export function useVoiceConversation({
   const rafRef = useRef<number | null>(null);
   const bargeRafRef = useRef<number | null>(null);
   const silentTurnsRef = useRef(0);
+  // Bumped on every start/stop, so work begun before a pause or stop (a
+  // transcription or agent reply still in flight) is dropped after a resume.
+  const sessionRef = useRef(0);
 
   const stop = useCallback(() => {
+    sessionRef.current += 1;
     activeRef.current = false;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
@@ -254,6 +258,8 @@ export function useVoiceConversation({
   }
 
   async function handleRecording(blob: Blob) {
+    const session = sessionRef.current;
+    const live = () => activeRef.current && sessionRef.current === session;
     setPhase("thinking");
     try {
       const ext = blob.type.includes("mp4") ? "mp4" : blob.type.includes("ogg") ? "ogg" : "webm";
@@ -261,7 +267,7 @@ export function useVoiceConversation({
       form.append("audio", new File([blob], `turn.${ext}`, { type: blob.type || "audio/webm" }));
       const res = await fetch("/api/transcribe", { method: "POST", body: form });
       const data = (await res.json().catch(() => ({}))) as { text?: string };
-      if (!activeRef.current) return;
+      if (!live()) return;
       const text = typeof data.text === "string" ? data.text.trim() : "";
       if (!res.ok || !text) {
         handleSilentTurn();
@@ -269,11 +275,11 @@ export function useVoiceConversation({
       }
       silentTurnsRef.current = 0;
       const reply = await onUtteranceRef.current(text);
-      if (!activeRef.current) return;
+      if (!live()) return;
       if (reply) await speak(reply);
       else listen();
     } catch {
-      if (activeRef.current) {
+      if (live()) {
         stop();
         setNotice("Voice hit a problem. Tap the mic to try again.");
       }
@@ -363,6 +369,7 @@ export function useVoiceConversation({
       analyser.fftSize = 1024;
       ctx.createMediaStreamSource(stream).connect(analyser);
       analyserRef.current = analyser;
+      sessionRef.current += 1;
       activeRef.current = true;
       silentTurnsRef.current = 0;
       if (opener) void speak(opener);

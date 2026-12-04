@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
-import { INSTRUCTION_CHAR_LIMIT } from "@/lib/agent/playbooks";
+import { INSTRUCTION_CHAR_LIMIT } from "@/lib/agent/playbook-config";
 import { isAdminEmail } from "@/lib/env";
 import {
   CURRENT_PRIORITY_VALUES,

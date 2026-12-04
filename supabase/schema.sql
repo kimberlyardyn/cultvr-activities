@@ -372,11 +372,9 @@ create policy "feedback_select_own"
 on public.feedback_messages for select
 using (auth.uid() = user_id);
 
+-- No student read policy: instructions and playbooks are read server-side with
+-- the service key (see migrations/018_admin_instructions_private.sql).
 drop policy if exists "admin_ai_instructions_read" on public.admin_ai_instructions;
-create policy "admin_ai_instructions_read"
-on public.admin_ai_instructions for select
-to authenticated
-using (true);
 
 drop policy if exists "admin_ai_instructions_admin_write" on public.admin_ai_instructions;
 create policy "admin_ai_instructions_admin_write"

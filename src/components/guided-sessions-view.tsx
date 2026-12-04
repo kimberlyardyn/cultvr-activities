@@ -502,7 +502,7 @@ export function GuidedSessionsView({
                 session: { label: selected.label, focus: effectiveFocus },
               }
             : {
-                messages: history,
+                messages: history.slice(-30),
                 sessionType: selected.label,
                 sessionFocus: effectiveFocus,
               },

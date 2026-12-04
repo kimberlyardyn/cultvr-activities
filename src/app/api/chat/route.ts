@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { LANGUAGE_RULES } from "@/lib/agent/coaching";
+import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
 import {
@@ -10,12 +12,19 @@ import {
 import { createClient } from "@/lib/supabase/server";
 
 const requestSchema = z.object({
-  messages: z.array(
-    z.object({
-      role: z.enum(["user", "assistant"]),
-      content: z.string().min(1).max(4000),
-    }),
-  ),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        // Long messages are shortened rather than rejected.
+        content: z
+          .string()
+          .min(1)
+          .max(20_000)
+          .transform((text) => text.slice(0, 4000)),
+      }),
+    )
+    .max(200),
   sessionType: z.string().max(160).optional(),
   sessionFocus: z.string().max(600).optional(),
 });
@@ -35,6 +44,7 @@ export async function POST(request: Request) {
 
   let context = "";
   let adminInstructions = "";
+  let playbooks = "";
 
   if (hasSupabaseEnv()) {
     const supabase = await createClient();
@@ -49,6 +59,8 @@ export async function POST(request: Request) {
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext);
     adminInstructions = studentContext.adminInstructions;
+    // Playbooks the admin attached to this guided session.
+    playbooks = await sessionPlaybookBlock(supabase, parsed.data.sessionType);
   }
 
   const openai = getOpenAI();
@@ -72,9 +84,11 @@ export async function POST(request: Request) {
         content:
           "You are Cultvr, a warm, concise college counseling assistant for high school students. Personalize responses from the saved student context. Help students reflect, identify concrete achievements, shape goals, and define next tasks. Avoid inventing credentials, outcomes, or personal traits. Keep each reply conversational and under 160 words." +
           sessionFraming +
+          `\n\n${LANGUAGE_RULES}` +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
-            : ""),
+            : "") +
+          playbooks,
       },
       {
         role: "user",

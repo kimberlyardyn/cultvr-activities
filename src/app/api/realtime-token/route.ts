@@ -8,7 +8,7 @@ import {
   createPersonalizedSessionPlan,
 } from "@/lib/student-context";
 import { ADAPTIVE_COACHING_RULES, LANGUAGE_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
-import { listPlaybooks, loadPlaybookContent, playbooksForSession } from "@/lib/agent/playbooks";
+import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
 import { createClient } from "@/lib/supabase/server";
 import type { PersonalizedSessionPlan } from "@/lib/types";
 
@@ -70,12 +70,7 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
 
     // Playbooks the admin attached to this guided session (voice can't load
     // them mid-conversation, so they're included up front; at most two).
-    const attached = playbooksForSession(await listPlaybooks(supabase), sessionRequest.sessionTitle).slice(0, 2);
-    const loaded = await loadPlaybookContent(supabase, attached.map((p) => p.id));
-    for (const p of loaded) {
-      const name = attached.find((a) => a.id === p.id)?.name ?? "Playbook";
-      instructions += `\n\nCOACHING PLAYBOOK "${name}" (from the program's counselors; follow it, and don't mention it to the student):\n${p.content.slice(0, 24_000)}`;
-    }
+    instructions += await sessionPlaybookBlock(supabase, sessionRequest.sessionTitle);
   }
 
   instructions += `\n\n${LANGUAGE_RULES}`;
