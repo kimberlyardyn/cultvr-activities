@@ -44,11 +44,17 @@ const requestSchema = z.object({
     .array(
       z.object({
         role: z.enum(["user", "assistant"]),
-        content: z.string().min(1).max(4000),
+        // Long messages are shortened rather than rejected.
+        content: z
+          .string()
+          .min(1)
+          .max(20_000)
+          .transform((text) => text.slice(0, 4000)),
       }),
     )
     .min(1)
-    .max(40),
+    // Only the last 16 are used; the client sends recent ones, this is a backstop.
+    .max(200),
   voice: z.boolean().optional(),
   // Student's clock (Date#getTimezoneOffset), so the daily search limit resets at their midnight.
   tzOffset: z.number().int().min(-840).max(840).optional(),

@@ -1,23 +1,19 @@
-import type { createClient } from "@/lib/supabase/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
-type Supabase = Awaited<ReturnType<typeof createClient>>;
+import { createAdminClient } from "@/lib/supabase/admin";
 
-/** Max characters kept per uploaded instruction or playbook (~10+ pages). */
-export const INSTRUCTION_CHAR_LIMIT = 40_000;
+type Supabase = SupabaseClient;
 
-/** Guided session names an admin can attach a playbook to. */
-export const GUIDED_SESSION_LABELS = [
-  "General Brainstorm",
-  "Academic Exploration",
-  "Career Exploration",
-  "Goal Setting",
-  "New Activity",
-  "Deepen Activity or Award",
-  "Achievement Reflection",
-  "Challenge Reflection",
-  "Narrative Mining",
-  "Interview Prep",
-] as const;
+/**
+ * Students can't read admin instructions or playbooks directly (RLS is
+ * admin-only, see migration 018), so the server reads them with the service
+ * key. Falls back to the caller's client if the key isn't configured.
+ */
+export function instructionsReader(fallback: Supabase): Supabase {
+  return (createAdminClient() as Supabase | null) ?? fallback;
+}
+
+export { GUIDED_SESSION_LABELS, INSTRUCTION_CHAR_LIMIT } from "@/lib/agent/playbook-config";
 
 export type PlaybookMeta = {
   id: string;
@@ -28,7 +24,7 @@ export type PlaybookMeta = {
 
 /** The playbook catalog (no content). Empty if none, or the migration isn't applied. */
 export async function listPlaybooks(supabase: Supabase): Promise<PlaybookMeta[]> {
-  const { data, error } = await supabase
+  const { data, error } = await instructionsReader(supabase)
     .from("admin_ai_instructions")
     .select("id,title,file_name,use_when,session_types")
     .eq("kind", "playbook")
@@ -49,7 +45,7 @@ export async function loadPlaybookContent(
   ids: string[],
 ): Promise<Array<{ id: string; content: string }>> {
   if (!ids.length) return [];
-  const { data, error } = await supabase
+  const { data, error } = await instructionsReader(supabase)
     .from("admin_ai_instructions")
     .select("id,content")
     .eq("kind", "playbook")
@@ -62,4 +58,25 @@ export async function loadPlaybookContent(
 export function playbooksForSession(playbooks: PlaybookMeta[], sessionLabel: string | undefined) {
   if (!sessionLabel) return [];
   return playbooks.filter((p) => p.sessionTypes.includes(sessionLabel));
+}
+
+/**
+ * Prompt text for the playbooks attached to a guided session, for routes that
+ * can't load playbooks mid-conversation (voice coach, classic text chat).
+ */
+export async function sessionPlaybookBlock(
+  supabase: Supabase,
+  sessionLabel: string | undefined,
+  max = 2,
+): Promise<string> {
+  if (!sessionLabel) return "";
+  const attached = playbooksForSession(await listPlaybooks(supabase), sessionLabel).slice(0, max);
+  if (!attached.length) return "";
+  const loaded = await loadPlaybookContent(supabase, attached.map((p) => p.id));
+  return loaded
+    .map((p) => {
+      const name = attached.find((a) => a.id === p.id)?.name ?? "Playbook";
+      return `\n\nCOACHING PLAYBOOK "${name}" (from the program's counselors; follow it, and don't mention it to the student):\n${p.content.slice(0, 24_000)}`;
+    })
+    .join("");
 }

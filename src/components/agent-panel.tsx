@@ -338,17 +338,22 @@ export function AgentPanel({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            messages: nextMessages.map((m) => ({
-              role: m.role === "agent" ? "assistant" : "user",
-              // Tell the agent what was already saved so it never re-proposes it.
-              content:
-                m.role === "result"
-                  ? `(I approved these and they're saved: ${m.text})`
-                  : m.sources?.length
-                    ? // Keep the links so the agent can save them in a note later.
-                      `${m.text}\n(Sources: ${m.sources.map((src) => `${src.title} — ${src.url}`).join("; ")})`.slice(0, 4000)
-                    : m.text,
-            })),
+            // Recent turns only (the agent uses the last 16), skipping empty ones,
+            // so long conversations never exceed the request limits.
+            messages: nextMessages
+              .filter((m) => m.text.trim())
+              .slice(-30)
+              .map((m) => ({
+                role: m.role === "agent" ? "assistant" : "user",
+                // Tell the agent what was already saved so it never re-proposes it.
+                content:
+                  m.role === "result"
+                    ? `(I approved these and they're saved: ${m.text})`
+                    : m.sources?.length
+                      ? // Keep the links so the agent can save them in a note later.
+                        `${m.text}\n(Sources: ${m.sources.map((src) => `${src.title} — ${src.url}`).join("; ")})`.slice(0, 4000)
+                      : m.text,
+              })),
             voice: Boolean(opts?.voice),
             tzOffset: new Date().getTimezoneOffset(),
             activePlaybooks: activePlaybooksRef.current,

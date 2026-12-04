@@ -8,7 +8,7 @@ import {
   deleteAdminInstruction,
   listAdminInstructions,
 } from "@/app/dashboard/actions";
-import { GUIDED_SESSION_LABELS } from "@/lib/agent/playbooks";
+import { GUIDED_SESSION_LABELS } from "@/lib/agent/playbook-config";
 import type { AdminInstruction } from "@/lib/types";
 
 /**

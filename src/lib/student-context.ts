@@ -12,6 +12,7 @@ import type {
   StudentTask,
 } from "@/lib/types";
 import { currentPriorityLabel, userIdentityLabel } from "@/lib/student-profile";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 type SupabaseLike = {
   from: (table: string) => {
@@ -88,7 +89,9 @@ export async function buildStudentSessionContext(
       userId,
       12,
     ),
-    fetchGlobalAdminInstructions(supabase),
+    // Students can't read this table directly (admin-only RLS), so use the
+    // service key when it's configured.
+    fetchGlobalAdminInstructions((createAdminClient() as SupabaseLike | null) ?? supabase),
   ]);
 
   return {
@@ -105,9 +108,9 @@ export async function buildStudentSessionContext(
   };
 }
 
-// Global administrator guidance, shared across all students. Read under the
-// student's own session (RLS allows authenticated reads) and injected into the
-// AI prompt for both chat and the voice coach.
+// Global administrator guidance, shared across all students, injected into the
+// AI prompt for both chat and the voice coach. Read with the service key, since
+// RLS limits the table to the admin.
 async function fetchGlobalAdminInstructions(supabase: SupabaseLike): Promise<string> {
   try {
     // Only "core" guidance is always sent; playbooks load on demand. Falls back
