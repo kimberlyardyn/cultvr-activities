@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 /**
  * Mints an ephemeral OpenAI Realtime token specifically for the activity-entry
@@ -26,6 +27,8 @@ export async function POST() {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const limited = await rateLimit(user.id, "voice_token");
+    if (limited) return limited;
   }
 
   const response = await fetch(
