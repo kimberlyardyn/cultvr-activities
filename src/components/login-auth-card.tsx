@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRight, KeyRound, Mail, UserRound } from "lucide-react";
+import Link from "next/link";
 import {
   useEffect,
   useRef,
@@ -154,6 +155,23 @@ export function LoginAuthCard({ message, initialMode }: LoginAuthCardProps) {
                 />
               ) : null}
 
+              {mode === "signup" ? (
+                <label className="flex items-start gap-2.5 text-sm leading-6 text-[#1F2433]/72">
+                  <input className="mt-1.5 size-4 shrink-0 accent-[#1F2433]" name="age_ok" required type="checkbox" />
+                  <span>
+                    I&apos;m 13 or older and agree to the{" "}
+                    <Link className="underline underline-offset-2" href="/terms" target="_blank">
+                      Terms of Use
+                    </Link>{" "}
+                    and{" "}
+                    <Link className="underline underline-offset-2" href="/privacy" target="_blank">
+                      Privacy Policy
+                    </Link>
+                    .
+                  </span>
+                </label>
+              ) : null}
+
               <button className="mt-1 inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[#1F2433] px-5 text-sm font-medium text-[#F6F0E8] transition hover:bg-[#0F1322]">
                 {mode === "signup"
                   ? "Create account"
@@ -187,6 +205,15 @@ export function LoginAuthCard({ message, initialMode }: LoginAuthCardProps) {
                 {mode === "reset" ? "Back to sign in" : "Forgot or change password?"}
               </button>
             ) : null}
+            <p className="mt-4 text-xs text-[#1F2433]/50">
+              <Link className="underline underline-offset-2 hover:text-[#1F2433]" href="/privacy">
+                Privacy Policy
+              </Link>
+              {" · "}
+              <Link className="underline underline-offset-2 hover:text-[#1F2433]" href="/terms">
+                Terms of Use
+              </Link>
+            </p>
           </div>
         </div>
       </div>

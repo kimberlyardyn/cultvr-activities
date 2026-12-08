@@ -2,11 +2,11 @@ import { LoginAuthCard } from "@/components/login-auth-card";
 import { PublicNav } from "@/components/public-nav";
 
 type LoginPageProps = {
-  searchParams: Promise<{ message?: string; reset?: string }>;
+  searchParams: Promise<{ message?: string; reset?: string; mode?: string }>;
 };
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const { message, reset } = await searchParams;
+  const { message, reset, mode } = await searchParams;
 
   return (
     <main
@@ -21,7 +21,10 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       <PublicNav />
 
       <section className="mx-auto flex min-h-[calc(100dvh-7rem)] w-full max-w-lg items-center justify-center py-8 lg:py-10">
-        <LoginAuthCard initialMode={reset === "1" ? "reset" : undefined} message={message} />
+        <LoginAuthCard
+          initialMode={reset === "1" ? "reset" : mode === "signup" ? "signup" : undefined}
+          message={message}
+        />
       </section>
     </main>
   );

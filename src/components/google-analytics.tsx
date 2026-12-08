@@ -1,7 +1,7 @@
 "use client";
 
 import Script from "next/script";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { Suspense, useEffect } from "react";
 
 /**
@@ -15,10 +15,23 @@ import { Suspense, useEffect } from "react";
  *
  * Configured via the NEXT_PUBLIC_GA_ID env var. If unset, this component
  * renders nothing so dev environments stay clean.
+ *
+ * Student privacy: analytics runs on public pages only (never inside the
+ * signed-in workspace), with Google signals and ad personalization off, and
+ * page paths are sent without query strings.
  */
+const PRIVATE_PREFIXES = ["/dashboard", "/reset-password", "/auth", "/api"];
+
+export function isPrivatePath(pathname: string | null) {
+  return !pathname || PRIVATE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
 export function GoogleAnalytics() {
   const gaId = process.env.NEXT_PUBLIC_GA_ID;
+  const pathname = usePathname();
   if (!gaId) return null;
+  // Not loaded at all when the visit starts inside the workspace.
+  if (isPrivatePath(pathname)) return null;
 
   return (
     <>
@@ -32,7 +45,11 @@ export function GoogleAnalytics() {
           window.dataLayer = window.dataLayer || [];
           function gtag(){dataLayer.push(arguments);}
           gtag('js', new Date());
-          gtag('config', '${gaId}', { send_page_view: false });
+          gtag('config', '${gaId}', {
+            send_page_view: false,
+            allow_google_signals: false,
+            allow_ad_personalization_signals: false
+          });
         `}
       </Script>
       <Suspense fallback={null}>
@@ -49,7 +66,6 @@ export function GoogleAnalytics() {
  */
 function RouteChangeTracker({ gaId }: { gaId: string }) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -57,16 +73,16 @@ function RouteChangeTracker({ gaId }: { gaId: string }) {
       gtag?: (...args: unknown[]) => void;
     };
     if (typeof win.gtag !== "function") return;
+    // Nothing is sent from inside the workspace, even after navigating there.
+    if (isPrivatePath(pathname)) return;
 
-    const query = searchParams?.toString();
-    const pagePath = query ? `${pathname}?${query}` : pathname;
-
+    // Path only: query strings can carry messages or other details.
     win.gtag("event", "page_view", {
-      page_path: pagePath,
-      page_location: window.location.href,
+      page_path: pathname,
+      page_location: `${window.location.origin}${pathname}`,
       send_to: gaId,
     });
-  }, [gaId, pathname, searchParams]);
+  }, [gaId, pathname]);
 
   return null;
 }
