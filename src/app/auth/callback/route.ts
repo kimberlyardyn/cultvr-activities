@@ -1,5 +1,7 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
+import { isLocked, RESET_PENDING_COOKIE } from "@/lib/login-lockout";
 import { createClient } from "@/lib/supabase/server";
 
 function loginWithMessage(request: Request, message: string) {
@@ -33,6 +35,17 @@ export async function GET(request: Request) {
       request,
       "That confirmation link has expired or was already used. Please request a new one.",
     );
+  }
+
+  // A password-reset link, or a locked account signing in by email link, goes to
+  // the new-password page first.
+  const cookieStore = await cookies();
+  const resetPending = cookieStore.get(RESET_PENDING_COOKIE)?.value === "1";
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (resetPending || (user?.email && (await isLocked(user.email)))) {
+    return NextResponse.redirect(new URL("/reset-password", request.url));
   }
 
   return NextResponse.redirect(new URL("/dashboard", request.url));

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { AlmanacWorkspace } from "@/components/almanac-workspace";
 import { hasSupabaseEnv } from "@/lib/env";
+import { isLocked } from "@/lib/login-lockout";
 import { createClient } from "@/lib/supabase/server";
 import type {
   Activity,
@@ -45,6 +46,8 @@ export default async function DashboardPage({
   } = await supabase.auth.getUser();
 
   if (!user) redirect("/login");
+  // Locked after too many wrong passwords: set a new one before continuing.
+  if (await isLocked(user.email ?? "")) redirect("/reset-password");
   const { tab } = await searchParams;
   const initialTab = dashboardTabs.has(tab ?? "") ? tab : undefined;
 
