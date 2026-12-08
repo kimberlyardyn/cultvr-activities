@@ -8,7 +8,7 @@ import {
   deleteAdminInstruction,
   listAdminInstructions,
 } from "@/app/dashboard/actions";
-import { GUIDED_SESSION_LABELS } from "@/lib/agent/playbook-config";
+import { CORE_GUIDANCE_CHAR_LIMIT, GUIDED_SESSION_LABELS } from "@/lib/agent/playbook-config";
 import type { AdminInstruction } from "@/lib/types";
 
 /**
@@ -143,6 +143,7 @@ export function AdminInstructionsSection() {
     ].join(" ");
 
   const core = items.filter((i) => i.kind !== "playbook");
+  const coreChars = core.reduce((sum, i) => sum + i.content.length, 0);
   const books = items.filter((i) => i.kind === "playbook");
 
   const renderItem = (item: AdminInstruction) => (
@@ -204,6 +205,13 @@ export function AdminInstructionsSection() {
           <span className="text-[0.68rem] font-semibold uppercase tracking-wide text-[color:var(--almanac-ink-soft)]">
             Core guidance
           </span>
+          {coreChars > CORE_GUIDANCE_CHAR_LIMIT ? (
+            <p className="rounded-lg bg-[color:var(--almanac-clay)]/15 px-3 py-2 text-[0.72rem] leading-5 text-[color:var(--almanac-ink)]">
+              Core guidance totals about {approxPages(core.map((i) => i.content).join(""))} pages, but only the
+              first ~{approxPages("x".repeat(CORE_GUIDANCE_CHAR_LIMIT))} pages are used. Move topic-specific
+              material into playbooks.
+            </p>
+          ) : null}
           {core.length ? (
             <ul className="grid gap-1.5">{core.map(renderItem)}</ul>
           ) : (

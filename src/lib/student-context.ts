@@ -12,6 +12,7 @@ import type {
   StudentTask,
 } from "@/lib/types";
 import { currentPriorityLabel, userIdentityLabel } from "@/lib/student-profile";
+import { CORE_GUIDANCE_CHAR_LIMIT } from "@/lib/agent/playbook-config";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 type SupabaseLike = {
@@ -124,10 +125,12 @@ async function fetchGlobalAdminInstructions(supabase: SupabaseLike): Promise<str
     let result = await read("content,kind,created_at");
     if (result?.error) result = await read("content,created_at");
     const rows = (result?.data ?? []).filter((row) => row.kind !== "playbook");
+    // Core guidance rides along on every message, so keep the total bounded.
     return rows
       .map((row) => row.content?.trim())
       .filter(Boolean)
-      .join("\n\n");
+      .join("\n\n")
+      .slice(0, CORE_GUIDANCE_CHAR_LIMIT);
   } catch {
     return "";
   }
