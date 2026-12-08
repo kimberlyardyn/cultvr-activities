@@ -889,8 +889,114 @@ function PrefsPopup({
         </div>
       </div>
 
+      {/* Download your data, and links to the privacy policy and terms. */}
+      <YourDataSection />
+
       {/* Danger zone — bulk-reset destructive actions, intentionally last. */}
       <DangerZone />
+    </div>
+  );
+}
+
+function YourDataSection() {
+  return (
+    <details className="border-t border-[color:var(--almanac-rule)] py-3.5">
+      <summary className="cursor-pointer list-none text-[0.88rem] font-medium text-[color:var(--almanac-ink)]">
+        Your data
+      </summary>
+      <p className="mt-2 text-[0.7rem] leading-4 text-[color:var(--almanac-ink-soft)]">
+        Download a copy of everything Cultivr stores for you (profile, activities, awards, goals,
+        notes, sessions and more) as a file.
+      </p>
+      <a
+        className="mt-2 inline-flex h-8 items-center rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+        download
+        href="/api/account/export"
+      >
+        Download my data
+      </a>
+      <p className="mt-3 text-[0.68rem] text-[color:var(--almanac-ink-soft)]">
+        <a className="underline underline-offset-2" href="/privacy" rel="noreferrer" target="_blank">
+          Privacy Policy
+        </a>
+        {" · "}
+        <a className="underline underline-offset-2" href="/terms" rel="noreferrer" target="_blank">
+          Terms of Use
+        </a>
+      </p>
+    </details>
+  );
+}
+
+function DeleteAccountAction() {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [running, setRunning] = useState(false);
+
+  async function run() {
+    setRunning(true);
+    try {
+      const { deleteMyAccount } = await import("@/app/dashboard/actions");
+      const res = await deleteMyAccount(typed);
+      if (!res.ok) {
+        toast.error(res.error);
+        setRunning(false);
+        return;
+      }
+      window.location.href = `/login?message=${encodeURIComponent("Your account and all of its data were deleted.")}`;
+    } catch {
+      toast.error("Something went wrong. Please try again.");
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-[#b0432e]/40 bg-[#b0432e]/[0.06] p-3">
+      <p className="text-[0.78rem] font-medium text-[color:var(--almanac-ink)]">Delete my account</p>
+      <p className="mt-1 text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
+        Permanently deletes your account and everything in it: profile, activities, awards, goals,
+        notes, sessions, uploads and agent history. Download your data first if you want a copy.
+      </p>
+      {open ? (
+        <div className="mt-2 grid gap-2">
+          <input
+            aria-label="Type DELETE to confirm"
+            className="h-8 rounded-md border border-[#b0432e]/40 bg-[color:var(--almanac-paper)] px-2 text-[0.75rem] outline-none focus:border-[#b0432e]"
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder="Type DELETE to confirm"
+            value={typed}
+          />
+          <div className="flex gap-2">
+            <button
+              className="h-8 rounded-md bg-[#b0432e] px-3 text-[0.72rem] font-medium text-white transition hover:bg-[#9a3826] disabled:opacity-50"
+              disabled={running || typed.trim().toUpperCase() !== "DELETE"}
+              onClick={run}
+              type="button"
+            >
+              {running ? "Deleting…" : "Delete my account forever"}
+            </button>
+            <button
+              className="h-8 rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)] transition hover:text-[color:var(--almanac-ink)]"
+              disabled={running}
+              onClick={() => {
+                setOpen(false);
+                setTyped("");
+              }}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          className="mt-2 h-8 rounded-md border border-[#b0432e]/40 px-3 text-[0.72rem] font-medium text-[#b0432e] transition hover:bg-[#b0432e]/10"
+          onClick={() => setOpen(true)}
+          type="button"
+        >
+          Delete my account
+        </button>
+      )}
     </div>
   );
 }
@@ -935,6 +1041,7 @@ function DangerZone() {
             return res.ok ? `Deleted ${res.count} award${res.count === 1 ? "" : "s"}.` : res.error;
           }}
         />
+        <DeleteAccountAction />
       </div>
     </details>
   );

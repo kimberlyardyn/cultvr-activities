@@ -111,6 +111,13 @@ export async function signUpWithPassword(formData: FormData) {
   const email = formValue(formData, "email");
   const password = formValue(formData, "password");
   const fullName = formValue(formData, "fullName");
+  // Students must confirm they're 13+ and accept the Terms and Privacy Policy.
+  if (formData.get("age_ok") !== "on") {
+    redirectWithMessage(
+      "Please confirm you're 13 or older and agree to the Terms of Use and Privacy Policy.",
+      "&mode=signup",
+    );
+  }
   const origin = (await headers()).get("origin") ?? "http://localhost:3000";
   const supabase = await createClient();
 
@@ -119,7 +126,11 @@ export async function signUpWithPassword(formData: FormData) {
     password,
     options: {
       emailRedirectTo: `${origin}/auth/callback`,
-      data: { full_name: fullName },
+      data: {
+        full_name: fullName,
+        age_13_plus_confirmed: true,
+        terms_accepted_at: new Date().toISOString(),
+      },
     },
   });
 
@@ -136,9 +147,16 @@ export async function signInWithMagicLink(formData: FormData) {
     email,
     options: {
       emailRedirectTo: `${origin}/auth/callback`,
+      // New accounts go through "Create" (age check + terms), not magic link.
+      shouldCreateUser: false,
     },
   });
 
-  if (error) redirectWithMessage(error.message);
+  if (error) {
+    if (/signups not allowed|user not found/i.test(error.message)) {
+      redirectWithMessage("We couldn't find an account for that email. Use Create to make one.");
+    }
+    redirectWithMessage(error.message);
+  }
   redirectWithMessage("Magic link sent. Check your email.");
 }

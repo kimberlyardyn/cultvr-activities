@@ -11,6 +11,7 @@ import {
   USER_IDENTITY_VALUES,
 } from "@/lib/student-profile";
 import { deriveMemoriesFromSession } from "@/lib/student-context";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { AdminInstruction, ResumeEducation, ResumeProfile } from "@/lib/types";
 
@@ -1741,5 +1742,48 @@ export async function deleteAdminInstruction(id: string) {
 
   if (error) return { ok: false as const, error: error.message };
   revalidatePath("/dashboard");
+  return { ok: true as const };
+}
+
+// ── Account deletion ─────────────────────────────────────────────────────────
+
+/**
+ * Permanently delete the signed-in student's account and everything in it.
+ * Uploaded files and the lockout record are removed first; deleting the auth
+ * user then removes every row linked to it (all user tables cascade).
+ */
+export async function deleteMyAccount(
+  confirmation: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (confirmation.trim().toUpperCase() !== "DELETE") {
+    return { ok: false as const, error: "Type DELETE to confirm." };
+  }
+  const { supabase, user } = await requireUser();
+  const admin = createAdminClient();
+  if (!admin) {
+    return { ok: false as const, error: "Account deletion isn't available right now. Please contact us." };
+  }
+
+  // Uploaded files live under <user id>/ in the student_uploads bucket.
+  for (let page = 0; page < 20; page++) {
+    const { data: files, error } = await admin.storage
+      .from("student_uploads")
+      .list(user.id, { limit: 100 });
+    if (error || !files?.length) break;
+    const { error: removeError } = await admin.storage
+      .from("student_uploads")
+      .remove(files.map((f) => `${user.id}/${f.name}`));
+    if (removeError) return { ok: false as const, error: "Couldn't delete your files. Please try again." };
+    if (files.length < 100) break;
+  }
+
+  if (user.email) {
+    await admin.from("login_lockouts").delete().eq("email", user.email.toLowerCase());
+  }
+
+  const { error } = await admin.auth.admin.deleteUser(user.id);
+  if (error) return { ok: false as const, error: "Couldn't delete your account. Please try again." };
+
+  await supabase.auth.signOut();
   return { ok: true as const };
 }
