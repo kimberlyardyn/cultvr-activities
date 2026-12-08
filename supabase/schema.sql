@@ -540,6 +540,17 @@ create table if not exists public.agent_actions (
 create index if not exists agent_actions_user_created_idx
 on public.agent_actions (user_id, created_at desc);
 
+-- Failed password sign-ins (migrations/020_login_lockouts.sql). RLS on with no
+-- policies: only the server's service key reads or writes it.
+create table if not exists public.login_lockouts (
+  email text primary key,
+  failed_attempts integer not null default 0,
+  locked_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.login_lockouts enable row level security;
+
 -- Daily web-search usage (migrations/019_agent_search_usage.sql). RLS on with
 -- no policies: only the server's service key reads or writes it.
 create table if not exists public.agent_search_usage (

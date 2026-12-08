@@ -10,25 +10,28 @@ import {
 } from "react";
 
 import {
+  requestPasswordReset,
   signInWithMagicLink,
   signInWithPassword,
   signUpWithPassword,
 } from "@/app/login/actions";
 
-type AuthMode = "signin" | "signup" | "magic";
+// "reset" (forgot / change password) is reached from a link, not a tab.
+type AuthMode = "signin" | "signup" | "magic" | "reset";
 
 type LoginAuthCardProps = {
   message?: string;
+  initialMode?: AuthMode;
 };
 
-const modes: Array<{ id: AuthMode; label: string }> = [
+const modes: Array<{ id: Exclude<AuthMode, "reset">; label: string }> = [
   { id: "signin", label: "Sign in" },
   { id: "signup", label: "Create" },
   { id: "magic", label: "Magic link" },
 ];
 
-export function LoginAuthCard({ message }: LoginAuthCardProps) {
-  const [mode, setMode] = useState<AuthMode>("signin");
+export function LoginAuthCard({ message, initialMode }: LoginAuthCardProps) {
+  const [mode, setMode] = useState<AuthMode>(initialMode ?? "signin");
 
   // Animated height: measure the inner content and transition the wrapper height.
   // Lets the card size to whichever mode is selected without leaving dead space,
@@ -52,7 +55,9 @@ export function LoginAuthCard({ message }: LoginAuthCardProps) {
       ? signUpWithPassword
       : mode === "magic"
         ? signInWithMagicLink
-        : signInWithPassword;
+        : mode === "reset"
+          ? requestPasswordReset
+          : signInWithPassword;
 
   return (
     <section className="rounded-[1.75rem] border border-[#1F2433]/10 bg-[#F6F0E8]/90 p-3 shadow-[0_24px_80px_rgba(31,36,51,0.12)] backdrop-blur">
@@ -66,7 +71,9 @@ export function LoginAuthCard({ message }: LoginAuthCardProps) {
               ? "Create your workspace"
               : mode === "magic"
                 ? "Email yourself a link"
-                : "Your Workspace"}
+                : mode === "reset"
+                  ? "Set a new password"
+                  : "Your Workspace"}
           </h2>
           <p className="mt-3 text-sm leading-6 text-[#1F2433]/55">
             Sign in to review notes, organize activities and awards, strategize
@@ -134,7 +141,7 @@ export function LoginAuthCard({ message }: LoginAuthCardProps) {
                 type="email"
               />
 
-              {mode !== "magic" ? (
+              {mode !== "magic" && mode !== "reset" ? (
                 <Field
                   autoComplete={mode === "signup" ? "new-password" : "current-password"}
                   icon={<KeyRound size={17} />}
@@ -148,7 +155,13 @@ export function LoginAuthCard({ message }: LoginAuthCardProps) {
               ) : null}
 
               <button className="mt-1 inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[#1F2433] px-5 text-sm font-medium text-[#F6F0E8] transition hover:bg-[#0F1322]">
-                {mode === "signup" ? "Create account" : mode === "magic" ? "Send magic link" : "Sign in"}
+                {mode === "signup"
+                  ? "Create account"
+                  : mode === "magic"
+                    ? "Send magic link"
+                    : mode === "reset"
+                      ? "Email me a reset link"
+                      : "Sign in"}
                 <ArrowRight size={16} />
               </button>
             </form>
@@ -161,8 +174,19 @@ export function LoginAuthCard({ message }: LoginAuthCardProps) {
                 ? "You may need to confirm your email before entering the workspace."
                 : mode === "magic"
                   ? "Use this when you do not want to type a password."
-                  : "Use your password, or switch to magic link for email-only access."}
+                  : mode === "reset"
+                    ? "We'll email you a link to choose a new password. Open it in this browser."
+                    : "Use your password, or switch to magic link for email-only access."}
             </p>
+            {mode === "signin" || mode === "reset" ? (
+              <button
+                className="mt-2 text-sm font-medium text-[#1F2433] underline underline-offset-4 hover:opacity-75"
+                onClick={() => setMode(mode === "reset" ? "signin" : "reset")}
+                type="button"
+              >
+                {mode === "reset" ? "Back to sign in" : "Forgot or change password?"}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
