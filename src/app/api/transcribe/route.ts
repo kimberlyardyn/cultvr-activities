@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -24,6 +25,8 @@ export async function POST(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const limited = await rateLimit(user.id, "transcribe");
+    if (limited) return limited;
   }
 
   const form = await request.formData();

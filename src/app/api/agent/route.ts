@@ -26,6 +26,7 @@ import {
   formatStudentContextForPrompt,
 } from "@/lib/student-context";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const maxDuration = 60;
 
@@ -263,6 +264,8 @@ export async function POST(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const limited = await rateLimit(user.id, "agent");
+    if (limited) return limited;
     userId = user.id;
     isAdmin = isAdminEmail(user.email);
 

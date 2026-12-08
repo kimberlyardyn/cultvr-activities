@@ -10,6 +10,7 @@ import {
   formatStudentContextForPrompt,
 } from "@/lib/student-context";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 const requestSchema = z.object({
   messages: z
@@ -55,6 +56,8 @@ export async function POST(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const limited = await rateLimit(user.id, "chat");
+    if (limited) return limited;
 
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext);

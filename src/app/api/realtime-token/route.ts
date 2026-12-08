@@ -11,6 +11,7 @@ import { ADAPTIVE_COACHING_RULES, LANGUAGE_RULES, VOICE_LADDER_NOTE } from "@/li
 import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
 import { createClient } from "@/lib/supabase/server";
 import type { PersonalizedSessionPlan } from "@/lib/types";
+import { rateLimit } from "@/lib/rate-limit";
 
 const requestSchema = z.object({
   currentPrompt: z.string().max(1000).optional(),
@@ -55,6 +56,8 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const limited = await rateLimit(user.id, "voice_token");
+    if (limited) return limited;
 
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     const plan = createPersonalizedSessionPlan({

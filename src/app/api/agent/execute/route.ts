@@ -6,6 +6,7 @@ import { isAgentToolName, toolArgSchemas, type AgentToolName } from "@/lib/agent
 import { indexWorkspaceForUser } from "@/lib/agent/workspace-index";
 import { hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const maxDuration = 60;
 
@@ -161,6 +162,8 @@ export async function POST(request: Request) {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const limited = await rateLimit(user.id, "execute");
+  if (limited) return limited;
 
   const results: ExecuteResult[] = [];
   const logRows: Array<Record<string, unknown>> = [];

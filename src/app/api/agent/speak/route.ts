@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
 import { createClient } from "@/lib/supabase/server";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -36,6 +37,8 @@ export async function POST(request: Request) {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const limited = await rateLimit(user.id, "speak");
+    if (limited) return limited;
   }
 
   const parsed = requestSchema.safeParse(await request.json());
