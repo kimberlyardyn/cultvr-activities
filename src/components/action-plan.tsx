@@ -921,11 +921,17 @@ const HORIZON_CHOICES: Array<{ id: Exclude<Horizon, "now">; label: string }> = [
 
 /** Month range that keeps a target in the section the student picked. */
 function monthRange(h: Exclude<Horizon, "now">) {
+  // Classify each upcoming month exactly as the target will be filed (by its
+  // end-of-month date), so the picker never offers a month that lands in
+  // another column.
   const t = startOfToday();
-  const m = (n: number) => monthKey(new Date(t.getFullYear(), t.getMonth() + n, 1));
-  if (h === "monthly") return { min: m(0), max: m(1) };
-  if (h === "year") return { min: m(2), max: m(11) };
-  return { min: m(12), max: undefined };
+  const months: string[] = [];
+  for (let n = 0; n <= 30; n++) {
+    const key = monthKey(new Date(t.getFullYear(), t.getMonth() + n, 1));
+    const lands = horizonFor(endOfMonth(key), "goal");
+    if (lands === h) months.push(key);
+  }
+  return { min: months[0] ?? monthKey(t), max: h === "longterm" ? undefined : months[months.length - 1] };
 }
 
 function AddTarget() {
@@ -935,8 +941,9 @@ function AddTarget() {
   if (!a.open) return <AddButton label="Add target" onClick={() => a.setOpen(true)} />;
 
   const range = monthRange(horizon);
-  const fallback = horizon === "longterm" ? null : defaultMonth(horizon === "monthly" ? 1 : 6);
   const inRange = (v: string) => v >= range.min && (!range.max || v <= range.max);
+  const preferred = horizon === "longterm" ? null : defaultMonth(horizon === "monthly" ? 1 : 6);
+  const fallback = preferred === null ? null : inRange(preferred) ? preferred : range.min;
 
   return (
     <AddPanel

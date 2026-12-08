@@ -17,6 +17,7 @@ import {
   playbooksForSession,
   type PlaybookMeta,
 } from "@/lib/agent/playbooks";
+import { reserveSearches } from "@/lib/agent/search-usage";
 import { indexWorkspaceForUser, isIndexStale, searchWorkspace } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv, hasSupabaseEnv, isAdminEmail } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
@@ -31,6 +32,8 @@ export const maxDuration = 60;
 const MAX_STEPS = 4;
 // Web searches cost extra, so each student gets this many per day.
 const WEB_SEARCH_DAILY_LIMIT = 10;
+// At most this many searches in one agent message.
+const MAX_SEARCHES_PER_MESSAGE = 3;
 
 /** Midnight in the student's time zone (offset from getTimezoneOffset()), as ISO. */
 function startOfStudentDay(tzOffsetMinutes: number) {
@@ -174,6 +177,17 @@ function citedSources(response: OpenAI.Responses.Response): Source[] {
     }
   }
   return out;
+}
+
+/** The URL without utm_* tracking parameters (unchanged if it can't be parsed). */
+function withoutTracking(url: string) {
+  try {
+    const u = new URL(url);
+    for (const key of [...u.searchParams.keys()]) if (key.startsWith("utm_")) u.searchParams.delete(key);
+    return u.toString();
+  } catch {
+    return url;
+  }
 }
 
 /** Inline citation markdown reads badly as plain text (and when spoken);
@@ -339,35 +353,49 @@ export async function POST(request: Request) {
         ]
       : []),
   ];
-  // Daily web-search allowance, counted from the agent activity log.
-  let searchesLeft = WEB_SEARCH_DAILY_LIMIT;
-  if (supabase && userId) {
-    const { count, error } = await supabase
-      .from("agent_actions")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .eq("tool", "web_search")
-      .gte("created_at", startOfStudentDay(parsed.data.tzOffset ?? 0));
-    if (error) console.error("Web search count failed:", error.message);
-    else searchesLeft = Math.max(0, WEB_SEARCH_DAILY_LIMIT - (count ?? 0));
-  }
-  // Web search is offered only while searches remain, capped per response.
+  // Daily web-search allowance. This message's share is reserved up front so a
+  // parallel request (another tab) already sees it; unused searches are
+  // released after the reply.
+  const reservation =
+    supabase && userId
+      ? await reserveSearches(
+          supabase,
+          userId,
+          startOfStudentDay(parsed.data.tzOffset ?? 0),
+          WEB_SEARCH_DAILY_LIMIT,
+          MAX_SEARCHES_PER_MESSAGE,
+        )
+      : { left: WEB_SEARCH_DAILY_LIMIT, budget: MAX_SEARCHES_PER_MESSAGE, settle: async () => {} };
+  const searchesLeft = reservation.left;
+  let searchBudget = reservation.budget;
+  // Web search is offered only while this message's reserved searches remain.
   const searchOptions = () =>
-    searchesLeft > 0
+    searchBudget > 0
       ? {
           tools: [...tools, { type: "web_search" } as OpenAI.Responses.Tool],
-          max_tool_calls: Math.min(searchesLeft, 3),
+          max_tool_calls: searchBudget,
         }
       : { tools };
+  // Release the reservation if the model call fails.
+  const createResponse = async (params: OpenAI.Responses.ResponseCreateParamsNonStreaming) => {
+    try {
+      return await openai.responses.create(params);
+    } catch (error) {
+      await reservation.settle([]);
+      throw error;
+    }
+  };
   const searchNote =
-    searchesLeft > 0
+    reservation.budget > 0
       ? `\n\nWeb searches left today: ${searchesLeft} of ${WEB_SEARCH_DAILY_LIMIT}. Search only when the question really needs current, real-world information, and cover related lookups in one search.`
-      : `\n\nWEB SEARCH LIMIT: the student has used all ${WEB_SEARCH_DAILY_LIMIT} web searches for today, so you can't search the web right now. If they ask you to look something up, say you've reached today's limit of ${WEB_SEARCH_DAILY_LIMIT} searches and can search again tomorrow. You may mention well-known options from general knowledge, clearly saying they aren't freshly checked, and never invent details or deadlines.`;
+      : searchesLeft > 0
+        ? `\n\nWeb search is unavailable right now. If the student asks you to look something up, say you can't search at the moment; you may mention well-known options from general knowledge, clearly saying they aren't freshly checked, and never invent details or deadlines.`
+        : `\n\nWEB SEARCH LIMIT: the student has used all ${WEB_SEARCH_DAILY_LIMIT} web searches for today, so you can't search the web right now. If they ask you to look something up, say you've reached today's limit of ${WEB_SEARCH_DAILY_LIMIT} searches and can search again tomorrow. You may mention well-known options from general knowledge, clearly saying they aren't freshly checked, and never invent details or deadlines.`;
   const pendingBlock = pending.length
     ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; or ask you to change one — then call revise_pending_proposal; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}${p.args ? `\n  current details: ${JSON.stringify(p.args).slice(0, 1200)}` : ""}`).join("\n")}`
     : "";
 
-  let response = await openai.responses.create({
+  let response = await createResponse({
     model: env.openaiModel,
     tool_choice: "auto",
     ...searchOptions(),
@@ -419,11 +447,11 @@ export async function POST(request: Request) {
       const query = action?.type === "search" && action.query ? action.query : "";
       trace.push(query ? `Searched the web: ${query}` : "Searched the web");
       searchQueries.push(query);
-      searchesLeft = Math.max(0, searchesLeft - 1);
+      searchBudget = Math.max(0, searchBudget - 1);
     }
     for (const src of citedSources(r)) {
       // Drop tracking params so the same page isn't listed twice.
-      const key = src.url.replace(/[?&]utm_[^&]+/g, "");
+      const key = withoutTracking(src.url);
       if (!sources.has(key)) sources.set(key, { ...src, url: key });
     }
   };
@@ -508,7 +536,7 @@ export async function POST(request: Request) {
 
     if (!outputs.length || step === MAX_STEPS - 1) break;
 
-    response = await openai.responses.create({
+    response = await createResponse({
       model: env.openaiModel,
       tool_choice: "auto",
       ...searchOptions(),
@@ -522,25 +550,15 @@ export async function POST(request: Request) {
 
   message = stripLinks(message);
 
-  // Count this turn's searches toward the daily limit.
+  // Record the searches run (counted toward today's limit) and free the rest.
+  await reservation.settle(searchQueries);
   if (searchQueries.length) {
+    const remaining = Math.max(0, searchesLeft - searchQueries.length);
     trace.push(
-      searchesLeft > 0
-        ? `${searchesLeft} web search${searchesLeft === 1 ? "" : "es"} left today`
+      remaining > 0
+        ? `${remaining} web search${remaining === 1 ? "" : "es"} left today`
         : "Daily web search limit reached",
     );
-    if (supabase && userId) {
-      const { error } = await supabase.from("agent_actions").insert(
-        searchQueries.map((query) => ({
-          user_id: userId,
-          tool: "web_search",
-          args: { query },
-          status: "executed",
-          result: "Searched the web",
-        })),
-      );
-      if (error) console.error("Web search log failed:", error.message);
-    }
   }
   if (!message.trim()) {
     message = proposals.length

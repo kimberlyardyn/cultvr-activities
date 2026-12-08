@@ -302,7 +302,8 @@ function NoteForm({ note, onDone }: { note?: Note; onDone: () => void }) {
   const [body, setBody] = useState(note?.body ?? "");
   const [category, setCategory] = useState(note ? categoryOf(note) : "Reflection");
   const [pending, startTransition] = useTransition();
-  const canSave = title.trim().length >= 2 && (note ? true : body.trim().length > 0);
+  // updateNote ignores an empty body, so require text when editing too.
+  const canSave = title.trim().length >= 2 && body.trim().length >= 2;
 
   function submit(event: FormEvent) {
     event.preventDefault();

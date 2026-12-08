@@ -540,6 +540,20 @@ create table if not exists public.agent_actions (
 create index if not exists agent_actions_user_created_idx
 on public.agent_actions (user_id, created_at desc);
 
+-- Daily web-search usage (migrations/019_agent_search_usage.sql). RLS on with
+-- no policies: only the server's service key reads or writes it.
+create table if not exists public.agent_search_usage (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  query text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists agent_search_usage_user_created_idx
+on public.agent_search_usage (user_id, created_at desc);
+
+alter table public.agent_search_usage enable row level security;
+
 create table if not exists public.agent_insights (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade default auth.uid(),

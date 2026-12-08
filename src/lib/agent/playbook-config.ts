@@ -17,3 +17,6 @@ export const GUIDED_SESSION_LABELS = [
   "Narrative Mining",
   "Interview Prep",
 ] as const;
+
+/** Total core guidance sent with every message (about 5 pages); the rest is cut. */
+export const CORE_GUIDANCE_CHAR_LIMIT = 16_000;
