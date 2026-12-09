@@ -68,15 +68,17 @@ export async function sessionPlaybookBlock(
   supabase: Supabase,
   sessionLabel: string | undefined,
   max = 2,
-): Promise<string> {
-  if (!sessionLabel) return "";
+): Promise<{ text: string; names: string[] }> {
+  if (!sessionLabel) return { text: "", names: [] };
   const attached = playbooksForSession(await listPlaybooks(supabase), sessionLabel).slice(0, max);
-  if (!attached.length) return "";
+  if (!attached.length) return { text: "", names: [] };
   const loaded = await loadPlaybookContent(supabase, attached.map((p) => p.id));
-  return loaded
-    .map((p) => {
-      const name = attached.find((a) => a.id === p.id)?.name ?? "Playbook";
-      return `\n\nCOACHING PLAYBOOK "${name}" (from the program's counselors; follow it, and don't mention it to the student):\n${p.content.slice(0, 24_000)}`;
-    })
-    .join("");
+  const parts = loaded.map((p) => {
+    const name = attached.find((a) => a.id === p.id)?.name ?? "Playbook";
+    return {
+      name,
+      text: `\n\nCOACHING PLAYBOOK "${name}" (from the program's counselors; follow it, and don't mention it to the student):\n${p.content.slice(0, 24_000)}`,
+    };
+  });
+  return { text: parts.map((p) => p.text).join(""), names: parts.map((p) => p.name) };
 }

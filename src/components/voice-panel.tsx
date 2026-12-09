@@ -29,6 +29,8 @@ export function VoicePanel({
   adaptiveCoach = false,
 }: VoicePanelProps) {
   const [status, setStatus] = useState<VoiceStatus>("idle");
+  // Admin only: playbooks this session is using (the server only sends these to the admin).
+  const [playbooksUsed, setPlaybooksUsed] = useState<string[]>([]);
   const [messages, setMessages] = useState<Array<{ role: "student" | "coach"; text: string }>>(
     [],
   );
@@ -80,6 +82,11 @@ export function VoicePanel({
         }),
       });
       const tokenData = await tokenResponse.json();
+      setPlaybooksUsed(
+        Array.isArray(tokenData?.playbooksUsed)
+          ? (tokenData.playbooksUsed as unknown[]).filter((n): n is string => typeof n === "string")
+          : [],
+      );
       const ephemeralKey = tokenData?.client_secret?.value ?? tokenData?.value;
 
       if (!ephemeralKey) {
@@ -126,7 +133,9 @@ export function VoicePanel({
             type: "session.update",
             session: {
               type: "realtime",
-              instructions: sessionInstruction,
+              // The server already set the full instructions on this session (and
+              // no longer sends them to the browser); only fill them in otherwise.
+              ...(tokenData?.serverInstructions ? {} : { instructions: sessionInstruction }),
               audio: {
                 input: {
                   transcription: {
@@ -398,6 +407,14 @@ export function VoicePanel({
           >
             Live transcript
           </p>
+          {playbooksUsed.length ? (
+            <span
+              className="rounded-full border border-dashed border-current px-2 py-0.5 text-[0.62rem] opacity-70"
+              title="Only you (admin) can see this"
+            >
+              Using: {playbooksUsed.join(", ")} · admin only
+            </span>
+          ) : null}
           {status === "live" ? (
             <p
               className={

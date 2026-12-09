@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
+import { env, hasOpenAIEnv, hasSupabaseEnv, isAdminEmail } from "@/lib/env";
 import {
   buildRealtimeInstructions,
   buildStudentSessionContext,
@@ -46,6 +46,7 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
   let instructions =
     "You are Cultvr, a warm but concise college planning coach. Help the student talk through achievements, activities, goals, and next tasks. Do not claim to be a licensed counselor. Ask permission before suggesting durable updates to their workspace.";
   let questionPlan: PersonalizedSessionPlan | null = null;
+  let playbooksUsed: string[] | undefined;
 
   if (hasSupabaseEnv()) {
     const supabase = await createClient();
@@ -73,7 +74,10 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
 
     // Playbooks the admin attached to this guided session (voice can't load
     // them mid-conversation, so they're included up front; at most two).
-    instructions += await sessionPlaybookBlock(supabase, sessionRequest.sessionTitle);
+    const block = await sessionPlaybookBlock(supabase, sessionRequest.sessionTitle);
+    instructions += block.text;
+    // Only the admin is told which playbooks this session uses.
+    if (isAdminEmail(user.email)) playbooksUsed = block.names;
   }
 
   instructions += `\n\n${LANGUAGE_RULES}`;
@@ -112,5 +116,19 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
     );
   }
 
-  return NextResponse.json({ ...(await response.json()), instructions, questionPlan });
+  // The instructions (including admin guidance and playbooks) are already set on
+  // the session above, so only the short-lived key goes back to the browser,
+  // never the instructions or OpenAI's full response, which echoes them.
+  const secret = (await response.json()) as {
+    value?: string;
+    expires_at?: number;
+    client_secret?: { value?: string; expires_at?: number };
+  };
+  return NextResponse.json({
+    value: secret.value ?? secret.client_secret?.value,
+    expires_at: secret.expires_at ?? secret.client_secret?.expires_at,
+    serverInstructions: true,
+    questionPlan,
+    ...(playbooksUsed ? { playbooksUsed } : {}),
+  });
 }
