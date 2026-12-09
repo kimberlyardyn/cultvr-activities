@@ -200,12 +200,23 @@ export const WRITE_TOOLS = [
     type: "function",
     name: "update_profile",
     description:
-      "Propose saving the student's profile basics: grade/year, location, and current focus. Only include fields the student actually told you. The student must approve before it is saved.",
+      "Propose saving the student's profile details: grade/year, graduation year, school, location, current focus, interests, and background they chose to share. Only include fields the student actually told you, in their own terms. The student must approve before it is saved.",
     parameters: {
       type: "object",
       properties: {
         grade_level: { type: "string", description: "Grade or year, e.g. '11th grade' or 'College sophomore'." },
+        graduation_year: { type: "string", description: "High school graduation year, e.g. '2028'." },
+        school_name: { type: "string", description: "Their school's name, and type if mentioned (e.g. public, charter, IB)." },
         location: { type: "string", description: "City/state or country." },
+        interests: {
+          type: "string",
+          description: "Interests, talents, hobbies, and favorite subjects, in a short comma-separated list.",
+        },
+        background: {
+          type: "string",
+          description:
+            "Background or identity details the student chose to share as relevant to applications (e.g. first-generation, family responsibilities, moved schools). Only what they said, in their words.",
+        },
         current_priority: {
           type: "string",
           enum: [...CURRENT_PRIORITY_VALUES],
@@ -306,7 +317,11 @@ export const toolArgSchemas = {
   }),
   update_profile: z.object({
     grade_level: z.string().max(80).nullish(),
+    graduation_year: z.string().max(20).nullish(),
+    school_name: z.string().max(160).nullish(),
     location: z.string().max(160).nullish(),
+    interests: z.string().max(600).nullish(),
+    background: z.string().max(1200).nullish(),
     current_priority: z.enum(CURRENT_PRIORITY_VALUES).nullish(),
     reason: z.string().max(400).nullish(),
   }),
@@ -320,7 +335,7 @@ export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> =
   create_note: { label: "New note", verb: "Save note" },
   create_activity: { label: "New activity", verb: "Add activity" },
   create_award: { label: "New award", verb: "Add award" },
-  update_profile: { label: "Profile basics", verb: "Save profile" },
+  update_profile: { label: "Profile details", verb: "Save profile" },
 };
 
 function str(value: unknown) {
@@ -361,11 +376,12 @@ export function summarizeAction(tool: AgentToolName, args: Record<string, unknow
       return (
         [
           str(args.grade_level),
+          str(args.school_name),
           str(args.location),
           currentPriorityLabel(str(args.current_priority)) ?? "",
         ]
           .filter(Boolean)
-          .join(" · ") || "Profile basics"
+          .join(" · ") || "Profile details"
       );
     default: {
       const title = str(args.title) || "(untitled)";
