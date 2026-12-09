@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { LANGUAGE_RULES } from "@/lib/agent/coaching";
 import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
-import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
+import { env, hasOpenAIEnv, hasSupabaseEnv, isAdminEmail } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
 import {
   buildStudentSessionContext,
@@ -46,6 +46,7 @@ export async function POST(request: Request) {
   let context = "";
   let adminInstructions = "";
   let playbooks = "";
+  let playbooksUsed: string[] | undefined;
 
   if (hasSupabaseEnv()) {
     const supabase = await createClient();
@@ -63,7 +64,10 @@ export async function POST(request: Request) {
     context = formatStudentContextForPrompt(studentContext);
     adminInstructions = studentContext.adminInstructions;
     // Playbooks the admin attached to this guided session.
-    playbooks = await sessionPlaybookBlock(supabase, parsed.data.sessionType);
+    const block = await sessionPlaybookBlock(supabase, parsed.data.sessionType);
+    playbooks = block.text;
+    // Only the admin is told which playbooks this session uses.
+    if (isAdminEmail(user.email)) playbooksUsed = block.names;
   }
 
   const openai = getOpenAI();
@@ -102,5 +106,6 @@ export async function POST(request: Request) {
 
   return NextResponse.json({
     message: response.output_text,
+    ...(playbooksUsed ? { playbooksUsed } : {}),
   });
 }

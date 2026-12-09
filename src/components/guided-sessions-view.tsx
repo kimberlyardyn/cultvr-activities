@@ -314,6 +314,8 @@ export function GuidedSessionsView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [newCoach, setNewCoach] = useState(false);
   const [sessionProposals, setSessionProposals] = useState<AgentProposal[]>([]);
+  // Admin only: playbooks the coach used in this text session.
+  const [adminPlaybooks, setAdminPlaybooks] = useState<string[]>([]);
   const [proposalBusy, setProposalBusy] = useState<string | null>(null);
   const router = useRouter();
 
@@ -511,7 +513,9 @@ export function GuidedSessionsView({
       const data = (await res.json()) as {
         message?: string;
         proposedActions?: Array<AgentProposal & { tool: string }>;
+        playbooksUsed?: string[];
       };
+      if (Array.isArray(data.playbooksUsed)) setAdminPlaybooks(data.playbooksUsed);
       if (newCoach && Array.isArray(data.proposedActions)) {
         const incoming = data.proposedActions.filter((p) => isAgentToolName(p.tool));
         if (incoming.length) setSessionProposals((cur) => [...cur, ...incoming]);
@@ -718,6 +722,7 @@ export function GuidedSessionsView({
     setDeepenKind("activity");
     setChatMessages([]);
     setSessionProposals([]);
+    setAdminPlaybooks([]);
     setChatLoading(false);
     setChatSuggestions([]);
     setActionPlanWindow("none");
@@ -1021,6 +1026,14 @@ export function GuidedSessionsView({
                   value={typedEntry}
                 />
               )}
+              {activityReady && interactionMode === "text" && adminPlaybooks.length ? (
+                <p
+                  className="justify-self-start rounded-full border border-dashed border-[color:var(--almanac-rule)] px-2.5 py-0.5 text-[0.68rem] text-[color:var(--almanac-ink-soft)]"
+                  title="Only you (admin) can see this"
+                >
+                  Using: {adminPlaybooks.join(", ")} · admin only
+                </p>
+              ) : null}
               {activityReady && interactionMode === "text" ? (
                 <ProposalCards
                   busy={proposalBusy}
