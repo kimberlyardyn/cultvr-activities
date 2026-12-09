@@ -49,7 +49,7 @@ export async function buildStudentSessionContext(
     maybeSingle<StudentAdmissionsProfile>(
       supabase,
       "student_admissions_profiles",
-      "user_id,date_of_birth,user_identity,location,grade_level,current_priority,coaching_style,personality_notes,created_at,updated_at",
+      "user_id,date_of_birth,user_identity,location,grade_level,current_priority,coaching_style,personality_notes,school_name,graduation_year,interests,background,created_at,updated_at",
       userId,
     ),
     maybeMany<StudentMemory>(
@@ -229,6 +229,10 @@ export function formatStudentContextForPrompt(context: StudentSessionContext) {
         profile.date_of_birth ? `Date of birth: ${profile.date_of_birth}` : "",
         profile.location ? `Location: ${profile.location}` : "",
         profile.grade_level ? `Grade/year: ${profile.grade_level}` : "",
+        profile.graduation_year ? `Graduating: ${profile.graduation_year}` : "",
+        profile.school_name ? `School: ${profile.school_name}` : "",
+        profile.interests ? `Interests: ${profile.interests}` : "",
+        profile.background ? `Background they shared: ${profile.background}` : "",
         profile.current_priority
           ? `Current priority: ${currentPriorityLabel(profile.current_priority)}`
           : "",

@@ -45,6 +45,11 @@ create table if not exists public.student_admissions_profiles (
   coaching_style text not null default 'encouraging'
     check (coaching_style in ('direct', 'encouraging', 'structured', 'exploratory')),
   personality_notes text,
+  -- Gathered when getting to know the student (migrations/022_profile_identity.sql).
+  school_name text,
+  graduation_year text,
+  interests text,
+  background text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

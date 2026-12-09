@@ -133,14 +133,18 @@ async function runAction(
       const a = toolArgSchemas.update_profile.parse(args);
       const fields: Record<string, string> = {};
       if (a.grade_level) fields.grade_level = a.grade_level;
+      if (a.graduation_year) fields.graduation_year = a.graduation_year;
+      if (a.school_name) fields.school_name = a.school_name;
       if (a.location) fields.location = a.location;
+      if (a.interests) fields.interests = a.interests;
+      if (a.background) fields.background = a.background;
       if (a.current_priority) fields.current_priority = a.current_priority;
       if (!Object.keys(fields).length) throw new Error("No profile details provided.");
       const { error } = await supabase
         .from("student_admissions_profiles")
         .upsert({ user_id: userId, ...fields, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
       if (error) throw new Error(error.message);
-      return "Profile basics saved";
+      return "Profile details saved";
     }
   }
 }

@@ -77,8 +77,12 @@ function detailRows(tool: AgentToolName, args: Record<string, unknown>) {
       break;
     case "update_profile":
       add("Grade / year", text(args.grade_level));
+      add("Graduating", text(args.graduation_year));
+      add("School", text(args.school_name));
       add("Location", text(args.location));
       add("Current focus", currentPriorityLabel(text(args.current_priority)) ?? "");
+      add("Interests", text(args.interests), true);
+      add("Background you shared", text(args.background), true);
       break;
   }
   return rows;

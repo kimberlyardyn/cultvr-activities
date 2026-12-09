@@ -115,6 +115,10 @@ export type StudentAdmissionsProfile = {
   current_priority: CurrentPriority | null;
   coaching_style: "direct" | "encouraging" | "structured" | "exploratory";
   personality_notes: string | null;
+  school_name?: string | null;
+  graduation_year?: string | null;
+  interests?: string | null;
+  background?: string | null;
   created_at: string;
   updated_at: string;
 };
