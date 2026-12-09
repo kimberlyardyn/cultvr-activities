@@ -1731,6 +1731,61 @@ export async function deleteAllAwards(): Promise<
   return { ok: true as const, count: count ?? 0 };
 }
 
+/**
+ * Edit an existing instruction or playbook: name, type, "use when" note,
+ * attached guided sessions, and optionally its text (pasted, or a replacement
+ * file). Fields not sent keep their current values.
+ */
+export async function updateAdminInstruction(formData: FormData) {
+  const admin = await getAdminContext();
+  if (!admin) return { ok: false as const, error: "Not authorized." };
+
+  const id = value(formData, "id");
+  if (!id) return { ok: false as const, error: "Missing instruction." };
+
+  const kind = value(formData, "kind") === "playbook" ? "playbook" : "core";
+  const title = value(formData, "title").slice(0, 120);
+  const pb = playbookFields({
+    kind,
+    title,
+    use_when: value(formData, "use_when"),
+    session_types: formData.getAll("session_types").map(String),
+  });
+  if (!pb.ok) return { ok: false as const, error: pb.error };
+
+  const patch: Record<string, unknown> = {
+    title: title || null,
+    kind,
+    // Core guidance doesn't use these; clear them when switching to core.
+    use_when: kind === "playbook" ? (pb.fields as { use_when?: string | null }).use_when ?? null : null,
+    session_types: kind === "playbook" ? (pb.fields as { session_types?: string[] }).session_types ?? [] : [],
+    updated_at: new Date().toISOString(),
+  };
+
+  let truncated = false;
+  const file = formData.get("file");
+  if (file instanceof File && file.size > 0) {
+    const extracted = await extractFileText(file);
+    if (extracted.error) return { ok: false as const, error: extracted.error };
+    const text = extracted.text?.trim();
+    if (!text) return { ok: false as const, error: "No readable text found in that file." };
+    truncated = text.length > INSTRUCTION_CHAR_LIMIT;
+    patch.content = text.slice(0, INSTRUCTION_CHAR_LIMIT);
+    patch.file_name = file.name;
+    patch.source = "document";
+  } else if (formData.has("content")) {
+    const text = String(formData.get("content") ?? "").trim();
+    if (text.length < 2) return { ok: false as const, error: "The text can't be empty." };
+    truncated = text.length > INSTRUCTION_CHAR_LIMIT;
+    patch.content = text.slice(0, INSTRUCTION_CHAR_LIMIT);
+  }
+
+  const { error } = await admin.supabase.from("admin_ai_instructions").update(patch).eq("id", id);
+  if (error) return { ok: false as const, error: error.message };
+  revalidatePath("/dashboard");
+  return { ok: true as const, truncated };
+}
+
 export async function deleteAdminInstruction(id: string) {
   const admin = await getAdminContext();
   if (!admin) return { ok: false as const, error: "Not authorized." };

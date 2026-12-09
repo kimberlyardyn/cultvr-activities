@@ -7,6 +7,7 @@ import {
   addAdminTextInstruction,
   deleteAdminInstruction,
   listAdminInstructions,
+  updateAdminInstruction,
 } from "@/app/dashboard/actions";
 import { CORE_GUIDANCE_CHAR_LIMIT, GUIDED_SESSION_LABELS } from "@/lib/agent/playbook-config";
 import type { AdminInstruction } from "@/lib/types";
@@ -37,6 +38,9 @@ export function AdminInstructionsSection() {
   const [items, setItems] = useState<AdminInstruction[]>([]);
   const [kind, setKind] = useState<"core" | "playbook">("core");
   const [source, setSource] = useState<"write" | "upload">("upload");
+  // Set while editing an existing item (the form below is reused for it).
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [useWhen, setUseWhen] = useState("");
@@ -64,6 +68,7 @@ export function AdminInstructionsSection() {
   if (!ready || !isAdmin) return null;
 
   function resetForm() {
+    setEditingId(null);
     setTitle("");
     setContent("");
     setUseWhen("");
@@ -82,6 +87,38 @@ export function AdminInstructionsSection() {
       kind === "playbook"
         ? { kind, use_when: useWhen.trim(), session_types: [...sessions] }
         : { kind };
+    if (editingId) {
+      const fd = new FormData();
+      fd.set("id", editingId);
+      fd.set("kind", kind);
+      fd.set("title", title.trim());
+      if (kind === "playbook") {
+        fd.set("use_when", useWhen.trim());
+        for (const label of sessions) fd.append("session_types", label);
+      }
+      if (source === "write") {
+        fd.set("content", content);
+      } else {
+        // Upload mode: a new file replaces the text; no file keeps it.
+        const file = fileRef.current?.files?.[0];
+        if (file) fd.set("file", file);
+      }
+      startTransition(async () => {
+        const res = await updateAdminInstruction(fd);
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        resetForm();
+        setNotice(
+          res.truncated
+            ? "Saved, but the text was longer than the 40,000-character limit (about 13 pages), so the end was cut off."
+            : "Changes saved.",
+        );
+        await refresh();
+      });
+      return;
+    }
     if (source === "write") {
       startTransition(async () => {
         const res = await addAdminTextInstruction({ title, content, ...playbook });
@@ -124,7 +161,25 @@ export function AdminInstructionsSection() {
     });
   }
 
-  function remove(id: string) {
+  function startEdit(item: AdminInstruction) {
+    setError(null);
+    setNotice(null);
+    setEditingId(item.id);
+    setKind(item.kind === "playbook" ? "playbook" : "core");
+    setTitle(item.title || item.file_name || "");
+    setUseWhen(item.use_when ?? "");
+    setSessions(new Set(item.session_types ?? []));
+    setContent(item.content);
+    setSource("write");
+    if (fileRef.current) fileRef.current.value = "";
+    requestAnimationFrame(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  function remove(item: AdminInstruction) {
+    const name = item.title || item.file_name || "this instruction";
+    if (!window.confirm(`Remove "${name}"? The agent will stop using it. This can't be undone.`)) return;
+    const id = item.id;
+    if (editingId === id) resetForm();
     setError(null);
     startTransition(async () => {
       await deleteAdminInstruction(id);
@@ -169,14 +224,24 @@ export function AdminInstructionsSection() {
           </p>
         )}
       </div>
-      <button
-        className="shrink-0 rounded-md px-2 py-1 text-[0.68rem] font-medium text-[color:var(--almanac-clay)] hover:underline disabled:opacity-50"
-        disabled={pending}
-        onClick={() => remove(item.id)}
-        type="button"
-      >
-        Remove
-      </button>
+      <div className="flex shrink-0 gap-0.5">
+        <button
+          className="rounded-md px-2 py-1 text-[0.68rem] font-medium text-[color:var(--almanac-ink)] hover:underline disabled:opacity-50"
+          disabled={pending}
+          onClick={() => startEdit(item)}
+          type="button"
+        >
+          {editingId === item.id ? "Editing" : "Edit"}
+        </button>
+        <button
+          className="rounded-md px-2 py-1 text-[0.68rem] font-medium text-[color:var(--almanac-clay)] hover:underline disabled:opacity-50"
+          disabled={pending}
+          onClick={() => remove(item)}
+          type="button"
+        >
+          Remove
+        </button>
+      </div>
     </li>
   );
 
@@ -231,9 +296,24 @@ export function AdminInstructionsSection() {
           </div>
         ) : null}
 
-        {/* Add */}
-        <div className="grid gap-2 border-t border-[color:var(--almanac-rule)] pt-3">
-          <span className="text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)]">Add</span>
+        {/* Add, or edit the selected item */}
+        <div className="grid scroll-mt-4 gap-2 border-t border-[color:var(--almanac-rule)] pt-3" ref={formRef}>
+          {editingId ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[0.72rem] font-medium text-[color:var(--almanac-ink)]">
+                Editing &ldquo;{title || "untitled"}&rdquo;
+              </span>
+              <button
+                className="text-[0.7rem] font-medium text-[color:var(--almanac-ink-soft)] hover:underline"
+                onClick={resetForm}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <span className="text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)]">Add</span>
+          )}
           {!needsMigration ? (
             <div className="grid gap-1">
               <div className="flex flex-wrap gap-1.5">
@@ -294,7 +374,7 @@ export function AdminInstructionsSection() {
           <div className="flex gap-1.5">
             {(["upload", "write"] as const).map((src) => (
               <button className={chip(source === src)} key={src} onClick={() => setSource(src)} type="button">
-                {src === "upload" ? "Upload file" : "Write or paste"}
+                {src === "upload" ? (editingId ? "Replace with a file" : "Upload file") : editingId ? "Edit text" : "Write or paste"}
               </button>
             ))}
           </div>
@@ -318,6 +398,12 @@ export function AdminInstructionsSection() {
               type="file"
             />
           )}
+          {editingId && source === "upload" ? (
+            <p className="text-[0.66rem] leading-4 text-[color:var(--almanac-ink-soft)]">
+              A new file replaces the current text. Leave it empty to keep the text and only save the
+              other changes.
+            </p>
+          ) : null}
           <p className="text-[0.66rem] leading-4 text-[color:var(--almanac-ink-soft)]">
             Up to 40,000 characters (about 13 pages). Word or plain text converts most reliably.
           </p>
@@ -327,7 +413,13 @@ export function AdminInstructionsSection() {
             onClick={save}
             type="button"
           >
-            {pending ? "Saving…" : kind === "playbook" ? "Save playbook" : "Save guidance"}
+            {pending
+              ? "Saving…"
+              : editingId
+                ? "Save changes"
+                : kind === "playbook"
+                  ? "Save playbook"
+                  : "Save guidance"}
           </button>
         </div>
 
