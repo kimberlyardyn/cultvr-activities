@@ -256,6 +256,10 @@ export function AlmanacWorkspace({
       current_priority: value.currentPriority || null,
       coaching_style: value.coachingStyle ?? "encouraging",
       personality_notes: value.personalityNotes?.trim() || null,
+      graduation_year: value.graduationYear?.trim() || null,
+      school_name: value.schoolName?.trim() || null,
+      interests: value.interests?.trim() || null,
+      background: value.background?.trim() || null,
       created_at: current?.created_at ?? now,
       updated_at: now,
     }));
@@ -570,6 +574,10 @@ function PrefsPopup({
   const [personalityNotes, setPersonalityNotes] = useState(
     studentProfile?.personality_notes ?? "",
   );
+  const [graduationYear, setGraduationYear] = useState(studentProfile?.graduation_year ?? "");
+  const [schoolName, setSchoolName] = useState(studentProfile?.school_name ?? "");
+  const [interests, setInterests] = useState(studentProfile?.interests ?? "");
+  const [background, setBackground] = useState(studentProfile?.background ?? "");
 
   // Keep the input in sync if customName updates from outside (e.g. profile reload).
   // React-canonical "derive state from prop" pattern — compare against a tracked
@@ -590,6 +598,10 @@ function PrefsPopup({
     setCurrentPriority(studentProfile?.current_priority ?? "");
     setCoachingStyle(studentProfile?.coaching_style ?? "encouraging");
     setPersonalityNotes(studentProfile?.personality_notes ?? "");
+    setGraduationYear(studentProfile?.graduation_year ?? "");
+    setSchoolName(studentProfile?.school_name ?? "");
+    setInterests(studentProfile?.interests ?? "");
+    setBackground(studentProfile?.background ?? "");
   }
 
   async function handleSaveName() {
@@ -616,6 +628,10 @@ function PrefsPopup({
         currentPriority,
         coachingStyle,
         personalityNotes,
+        graduationYear,
+        schoolName,
+        interests,
+        background,
       });
       setStudentSaveState("saved");
       setTimeout(() => setStudentSaveState("idle"), 1400);
@@ -806,12 +822,36 @@ function PrefsPopup({
             placeholder="11th grade"
             value={gradeLevel}
           />
+          <SettingsInput
+            label="Graduation year"
+            onChange={setGraduationYear}
+            placeholder="2028"
+            value={graduationYear}
+          />
+          <SettingsInput
+            label="School"
+            onChange={setSchoolName}
+            placeholder="Lincoln High School (public, IB program)"
+            value={schoolName}
+          />
           <SettingsSelect
             label="Current priority"
             onChange={(v) => setCurrentPriority(v as CurrentPriority | "")}
             options={CURRENT_PRIORITY_OPTIONS}
             placeholder="Select priority"
             value={currentPriority}
+          />
+          <SettingsTextArea
+            label="Interests, talents & favorite classes"
+            onChange={setInterests}
+            placeholder="Robotics, drawing, biology, debate"
+            value={interests}
+          />
+          <SettingsTextArea
+            label="Background (optional)"
+            onChange={setBackground}
+            placeholder="Anything about your background or situation you'd like your coach to keep in mind, e.g. first in my family to go to college."
+            value={background}
           />
           <div>
             <p className="mb-1.5 text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)]">

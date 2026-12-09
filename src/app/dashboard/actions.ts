@@ -109,6 +109,10 @@ const studentAdmissionsProfileSchema = z.object({
   currentPriority: z.enum(CURRENT_PRIORITY_VALUES).or(z.literal("")).optional(),
   coachingStyle: z.enum(["direct", "encouraging", "structured", "exploratory"]).optional(),
   personalityNotes: z.string().max(1200).optional(),
+  graduationYear: z.string().max(20).optional(),
+  schoolName: z.string().max(160).optional(),
+  interests: z.string().max(600).optional(),
+  background: z.string().max(1200).optional(),
 });
 
 async function requireUser() {
@@ -1369,6 +1373,11 @@ export async function updateStudentAdmissionsProfile(
       current_priority: parsed.currentPriority || null,
       coaching_style: parsed.coachingStyle ?? "encouraging",
       personality_notes: parsed.personalityNotes?.trim() || null,
+      // Only overwrite the newer fields when the form sends them.
+      ...(parsed.graduationYear !== undefined ? { graduation_year: parsed.graduationYear.trim() || null } : {}),
+      ...(parsed.schoolName !== undefined ? { school_name: parsed.schoolName.trim() || null } : {}),
+      ...(parsed.interests !== undefined ? { interests: parsed.interests.trim() || null } : {}),
+      ...(parsed.background !== undefined ? { background: parsed.background.trim() || null } : {}),
       updated_at: new Date().toISOString(),
     },
     { onConflict: "user_id" },
