@@ -1,13 +1,15 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { X } from "lucide-react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import { submitFeedback } from "@/app/dashboard/actions";
 import { toast } from "@/components/toast";
 
 /**
- * Settings panel that lets a student contact the admin with questions or
+ * "Help & feedback": lets a student contact the admin with questions or
  * feedback, optionally attaching screenshots / PDFs of issues they hit.
+ * Opened from the Help button next to Settings in the nav.
  */
 const CATEGORIES = [
   { id: "question", label: "Question" },
@@ -16,7 +18,8 @@ const CATEGORIES = [
   { id: "other", label: "Other" },
 ] as const;
 
-export function ContactAdminSection() {
+/** The question / bug / feedback form. */
+export function ContactForm({ onSent }: { onSent?: () => void }) {
   const [category, setCategory] = useState<string>("question");
   const [message, setMessage] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -51,6 +54,7 @@ export function ContactAdminSection() {
           setFiles([]);
           setCategory("question");
           if (fileRef.current) fileRef.current.value = "";
+          onSent?.();
         } else {
           toast.error(res.error);
         }
@@ -61,16 +65,8 @@ export function ContactAdminSection() {
   }
 
   return (
-    <details className="border-t border-[color:var(--almanac-rule)] py-3.5">
-      <summary className="cursor-pointer list-none text-[0.88rem] font-medium text-[color:var(--almanac-ink)]">
-        Contact us
-      </summary>
-
-      <div className="mt-3 grid gap-3">
-        <p className="text-[0.72rem] leading-5 text-[color:var(--almanac-ink-soft)]">
-          Have a question, found a bug, or want to share feedback? Send us a note —
-          attach screenshots or PDFs if it helps explain the issue.
-        </p>
+    <div>
+      <div className="grid gap-3">
 
         {/* Category */}
         <div className="grid grid-cols-2 gap-1.5">
@@ -156,6 +152,52 @@ export function ContactAdminSection() {
           {pending ? "Sending…" : "Send message"}
         </button>
       </div>
-    </details>
+    </div>
+  );
+}
+
+/** "Help & feedback": the contact form in a small dialog, opened from the nav. */
+export function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/30 p-3 sm:items-center"
+      onClick={onClose}
+    >
+      <div
+        aria-label="Help and feedback"
+        aria-modal="true"
+        className="max-h-[calc(100vh-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-5 text-[0.875rem] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+      >
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <p className="font-serif text-2xl leading-tight text-[color:var(--almanac-ink)]">Help &amp; feedback</p>
+            <p className="mt-1 text-[0.75rem] leading-5 text-[color:var(--almanac-ink-soft)]">
+              A question, a bug, or an idea? Send us a note. Screenshots help.
+            </p>
+          </div>
+          <button
+            aria-label="Close"
+            className="rounded-full p-1.5 text-[color:var(--almanac-ink-soft)] transition hover:bg-black/5 hover:text-[color:var(--almanac-ink)]"
+            onClick={onClose}
+            type="button"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <ContactForm onSent={onClose} />
+      </div>
+    </div>
   );
 }
