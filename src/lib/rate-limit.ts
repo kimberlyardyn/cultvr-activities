@@ -29,6 +29,14 @@ const RULES = {
     { limit: 6, seconds: 60 },
     { limit: 60, seconds: 86_400 },
   ],
+  digest: [
+    { limit: 6, seconds: 60 },
+    { limit: 40, seconds: 86_400 },
+  ],
+  brain: [
+    { limit: 2, seconds: 60 },
+    { limit: 3, seconds: 86_400 },
+  ],
   execute: [
     { limit: 30, seconds: 60 },
     { limit: 500, seconds: 86_400 },

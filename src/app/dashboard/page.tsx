@@ -98,9 +98,10 @@ export default async function DashboardPage({
       .limit(100),
     supabase
       .from("tasks")
-      .select("id,title,status,due_date,created_at")
+      .select("id,title,status,due_date,created_at,source")
       .order("created_at", { ascending: false })
-      .limit(8),
+      // The Action Plan shows every task (this used to cap at the 8 newest).
+      .limit(300),
     supabase
       .from("activities")
       .select(

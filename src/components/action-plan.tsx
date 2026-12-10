@@ -18,7 +18,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { CalendarPlus, Download, GripVertical, Plus, Trash2, X } from "lucide-react";
+import { CalendarPlus, Download, GripVertical, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState, useTransition, type FormEvent, type ReactNode } from "react";
 
 import {
@@ -55,6 +55,8 @@ type PlanItem = {
   serverDone: boolean;
   horizon: Horizon;
   legacy?: { window: string; section: string };
+  /** Where it came from, e.g. "From your conversation · Dec 10". */
+  origin?: string;
 };
 
 const KIND_META: Record<Kind, { label: string; color: string }> = {
@@ -234,7 +236,13 @@ export function ActionPlan({
   }
 
   const items: PlanItem[] = [
-    ...tasks.map((t) => make("task", t.id, t.title, t.due_date, t.status === "done")),
+    ...tasks.map((t) => ({
+      ...make("task", t.id, t.title, t.due_date, t.status === "done"),
+      origin:
+        t.source === "conversation"
+          ? `From your conversation · ${new Date(t.created_at).toLocaleDateString("en", { month: "short", day: "numeric" })}`
+          : undefined,
+    })),
     ...goals.map((g) =>
       make("goal", g.id, g.title, g.target_date, g.status === "achieved" || g.status === "completed"),
     ),
@@ -575,6 +583,12 @@ function PlanRow({
         {when ? (
           <p className={["mt-0.5 text-[0.7rem]", overdue ? "text-[#c4697a]" : "text-[color:var(--almanac-ink-soft)]"].join(" ")}>
             {when}
+          </p>
+        ) : null}
+        {item.origin ? (
+          <p className="mt-0.5 flex items-center gap-1 text-[0.66rem] text-[color:var(--almanac-ink-soft)]">
+            <Sparkles size={10} />
+            {item.origin}
           </p>
         ) : null}
       </div>

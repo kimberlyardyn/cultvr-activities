@@ -5,12 +5,9 @@ import { toolArgSchemas, type AgentToolName } from "@/lib/agent/tools";
 type Db = SupabaseClient;
 
 /** How to reverse an automatic action (only these tables and ops are allowed). */
-export type UndoSpec = {
-  table: "student_memories" | "tasks" | "goals";
-  op: "update";
-  id: string;
-  set: Record<string, unknown>;
-};
+export type UndoSpec =
+  | { table: "student_memories" | "tasks" | "goals"; op: "update"; id: string; set: Record<string, unknown> }
+  | { table: "tasks" | "goals"; op: "delete"; id: string };
 
 export type ActionOutcome = { detail: string; undo?: UndoSpec };
 
@@ -18,10 +15,21 @@ const UNDO_TABLES = new Set<UndoSpec["table"]>(["student_memories", "tasks", "go
 
 /** Reverse an automatic action for this student. */
 export async function applyUndo(supabase: Db, userId: string, undo: UndoSpec) {
-  if (!UNDO_TABLES.has(undo.table) || undo.op !== "update") throw new Error("This action can't be undone.");
+  if (!UNDO_TABLES.has(undo.table)) throw new Error("This action can't be undone.");
+  if (undo.op === "delete") {
+    // Only things the agent itself created (tasks/goals) can be removed this way.
+    if (undo.table !== "tasks" && undo.table !== "goals") throw new Error("This action can't be undone.");
+    const { error } = await supabase.from(undo.table).delete().eq("id", undo.id).eq("user_id", userId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  if (undo.op !== "update") throw new Error("This action can't be undone.");
   const { error } = await supabase.from(undo.table).update(undo.set).eq("id", undo.id).eq("user_id", userId);
   if (error) throw new Error(error.message);
 }
+
+/** Where an action came from (stored on tasks the agent creates). */
+export type ActionMeta = { source?: "conversation" | "agent"; threadId?: string | null };
 
 /**
  * Runs one validated action (approved by the student, or an automatic
@@ -33,6 +41,7 @@ export async function runAction(
   userId: string,
   tool: AgentToolName,
   args: Record<string, unknown>,
+  meta: ActionMeta = {},
 ): Promise<ActionOutcome> {
   const data = toolArgSchemas[tool].parse(args) as Record<string, string | null | undefined>;
 
@@ -45,11 +54,22 @@ export async function runAction(
       return { detail: `Goal created: ${data.title}` };
     }
     case "create_task": {
-      const { error } = await supabase
+      const { data: created, error } = await supabase
         .from("tasks")
-        .insert({ title: data.title, due_date: data.due_date || null, user_id: userId });
+        .insert({
+          title: data.title,
+          due_date: data.due_date || null,
+          user_id: userId,
+          ...(meta.source ? { source: meta.source } : {}),
+          ...(meta.threadId ? { source_thread_id: meta.threadId } : {}),
+        })
+        .select("id")
+        .single();
       if (error) throw new Error(error.message);
-      return { detail: `Task created: ${data.title}` };
+      return {
+        detail: `Task created: ${data.title}`,
+        undo: { table: "tasks", op: "delete", id: created.id as string },
+      };
     }
     case "update_activity": {
       const updates: Record<string, string> = {};

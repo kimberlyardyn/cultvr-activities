@@ -44,6 +44,8 @@ export type StudentTask = {
   status: string;
   due_date: string | null;
   created_at: string;
+  /** "conversation" when the agent captured it from a conversation. */
+  source?: string | null;
 };
 
 export type Activity = {

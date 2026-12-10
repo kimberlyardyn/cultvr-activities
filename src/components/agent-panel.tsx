@@ -31,6 +31,7 @@ import {
   TOOL_META,
   type AgentToolName,
 } from "@/lib/agent/tools";
+import { toggleTask } from "@/app/dashboard/actions";
 import { ResumeImportModal } from "@/components/activities-tab";
 import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
 import { useVoiceConversation, type VoicePhase } from "@/components/use-voice-conversation";
@@ -52,6 +53,18 @@ type ChatMessage = {
 };
 
 type AutoAction = { id: string | null; tool: string; summary: string; detail: string; undone?: boolean };
+
+type PlanStep = {
+  title: string;
+  why: string;
+  kind: "chat" | "task" | "session" | "open";
+  prompt: string | null;
+  tab: string | null;
+  task_id: string | null;
+};
+type TodayPlan = { summary: string | null; next_steps: PlanStep[]; created_at?: string };
+type RecentAuto = { id: string; tool: string; detail: string; undone: boolean; created_at: string };
+type ComingUp = { kind: "task" | "goal"; id: string; title: string; date: string };
 
 /** A message saved on the server, as shown in the chat. */
 function fromStored(m: { role: string; text: string; data?: Record<string, unknown> }): ChatMessage {
@@ -309,6 +322,15 @@ export function AgentPanel({
   // The saved conversation this chat continues, and whether it's been loaded.
   const threadIdRef = useRef<string | null>(null);
   const hydratedRef = useRef(false);
+  // Today view: the daily plan, what the agent did on its own, what's due soon.
+  const [plan, setPlan] = useState<TodayPlan | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [recentAuto, setRecentAuto] = useState<RecentAuto[]>([]);
+  const [comingUp, setComingUp] = useState<ComingUp[]>([]);
+  const [doneSteps, setDoneSteps] = useState<Set<number>>(new Set());
+  const planRequestedRef = useRef(false);
+  // Student messages already reviewed for commitments (see digestNow).
+  const digestedCountRef = useRef(0);
 
   const loadState = useCallback(async (): Promise<{ profileEmpty?: boolean } | null> => {
     if (preview) return null;
@@ -316,6 +338,21 @@ export function AgentPanel({
       const res = await fetch("/api/agent/state", { cache: "no-store" });
       if (!res.ok) return null;
       const data = await res.json();
+      if (data.plan) setPlan(data.plan as TodayPlan);
+      if (Array.isArray(data.recentAuto)) setRecentAuto(data.recentAuto as RecentAuto[]);
+      if (Array.isArray(data.comingUp)) setComingUp(data.comingUp as ComingUp[]);
+      // No plan yet today: ask the planner once (it takes a few seconds).
+      if (!data.plan && !data.profileEmpty && !planRequestedRef.current) {
+        planRequestedRef.current = true;
+        setPlanLoading(true);
+        void fetch("/api/agent/plan", { method: "POST" })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d?.plan) setPlan(d.plan as TodayPlan);
+          })
+          .catch(() => {})
+          .finally(() => setPlanLoading(false));
+      }
       // First load: pick up the saved conversation and pending suggestions.
       if (!hydratedRef.current) {
         hydratedRef.current = true;
@@ -327,6 +364,8 @@ export function AgentPanel({
           threadIdRef.current = thread.id;
           if (thread.messages?.length) {
             setMessages((cur) => (cur.length ? cur : thread.messages.map(fromStored)));
+            // Earlier messages were reviewed (or will be server-side); only new ones count.
+            digestedCountRef.current = thread.messages.filter((m) => m.role === "user").length;
           }
         }
         if (Array.isArray(data.pendingProposals) && data.pendingProposals.length) {
@@ -366,8 +405,10 @@ export function AgentPanel({
   }, [loadState]);
 
   useEffect(() => {
-    onAttentionChange?.(insights.length + proposals.length);
-  }, [insights.length, proposals.length, onAttentionChange]);
+    // Badge: today's open next steps (or insight cards when there's no plan) + suggestions.
+    const steps = plan ? plan.next_steps.length - doneSteps.size : insights.length;
+    onAttentionChange?.(Math.max(0, steps) + proposals.length);
+  }, [insights.length, proposals.length, plan, doneSteps.size, onAttentionChange]);
 
   // Keep the newest message in view, whether the chat box or the page scrolls.
   const endRef = useRef<HTMLDivElement>(null);
@@ -511,6 +552,7 @@ export function AgentPanel({
   function pauseVoice() {
     voiceStop();
     setPaused(true);
+    digestRef.current();
   }
 
   function resumeVoice() {
@@ -683,9 +725,102 @@ export function AgentPanel({
     }
   }
 
+  /**
+   * Ask the server to review the conversation for commitments ("I'll email
+   * Ms. Lee by Friday") and add them to the plan. Only when there are at least
+   * two new student messages; `beacon` is for when the page is being hidden.
+   */
+  function digestNow(beacon = false) {
+    const threadId = threadIdRef.current;
+    if (!threadId || preview) return;
+    const userCount = messages.filter((m) => m.role === "user").length;
+    if (userCount - digestedCountRef.current < 2) return;
+    digestedCountRef.current = userCount;
+    const body = JSON.stringify({ threadId });
+    if (beacon && typeof navigator !== "undefined" && navigator.sendBeacon) {
+      navigator.sendBeacon("/api/agent/digest", new Blob([body], { type: "text/plain" }));
+      return;
+    }
+    void fetch("/api/agent/digest", { method: "POST", headers: { "Content-Type": "application/json" }, body })
+      .then((r) => r.json())
+      .then((data) => {
+        const added = Array.isArray(data?.added) ? (data.added as AutoAction[]) : [];
+        if (added.length) {
+          // Show what was added right in the conversation (with Undo), if it's still open.
+          if (threadIdRef.current === threadId) {
+            setMessages((cur) => [
+              ...cur,
+              { role: "agent", text: "From our conversation, I added this to your plan:", autoActions: added },
+            ]);
+          }
+          setRecentAuto((cur) => [
+            ...added
+              .filter((a) => a.id)
+              .map((a) => ({ id: a.id as string, tool: a.tool, detail: a.detail, undone: false, created_at: new Date().toISOString() })),
+            ...cur,
+          ]);
+          router.refresh();
+        }
+        if (data?.suggested) void loadState();
+      })
+      .catch(() => {});
+  }
+
+  // Review the conversation after 10 minutes without new messages, and when
+  // the student leaves the page.
+  const digestRef = useRef(digestNow);
+  useEffect(() => {
+    digestRef.current = digestNow;
+  });
+  useEffect(() => {
+    if (!messages.length) return;
+    const timer = setTimeout(() => digestRef.current(), 10 * 60_000);
+    return () => clearTimeout(timer);
+  }, [messages.length]);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") digestRef.current(true);
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, []);
+
+  /** Undo something the agent did on its own (from the Today view). */
+  async function undoRecent(actionId: string) {
+    try {
+      const res = await fetch("/api/agent/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: actionId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Couldn't undo that.");
+      setRecentAuto((cur) => cur.map((a) => (a.id === actionId ? { ...a, undone: true } : a)));
+      router.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't undo that.");
+    }
+  }
+
+  /** Mark a task from today's plan as done. */
+  async function completeStepTask(index: number, taskId: string) {
+    try {
+      const fd = new FormData();
+      fd.set("id", taskId);
+      fd.set("status", "todo");
+      await toggleTask(fd);
+      setDoneSteps((cur) => new Set(cur).add(index));
+      setComingUp((cur) => cur.filter((c) => c.id !== taskId));
+      router.refresh();
+    } catch {
+      setError("Couldn't mark that done. Please try again.");
+    }
+  }
+
   /** Start a fresh conversation (the old one stays saved). */
   function newConversation() {
     if (thinking) return;
+    digestNow();
     voice.stop();
     setPaused(false);
     setMessages([]);
@@ -693,6 +828,7 @@ export function AgentPanel({
     setOnboarding(false);
     threadIdRef.current = null;
     activePlaybooksRef.current = [];
+    digestedCountRef.current = 0;
   }
 
   const dismissInsight = useCallback(
@@ -869,7 +1005,21 @@ export function AgentPanel({
           </div>
         )}
 
-        {fresh && !showSetup && insights.length > 0 && (
+        {fresh && !showSetup && (plan || planLoading || recentAuto.length > 0 || comingUp.length > 0) ? (
+          <TodayView
+            comingUp={comingUp}
+            doneSteps={doneSteps}
+            loading={planLoading && !plan}
+            onChat={(text) => void send(text)}
+            onCompleteTask={(i, id) => void completeStepTask(i, id)}
+            onOpen={(tab) => window.dispatchEvent(new CustomEvent("cultvr:navigate-tab", { detail: { tab } }))}
+            onUndo={(id) => void undoRecent(id)}
+            plan={plan}
+            recentAuto={recentAuto}
+          />
+        ) : null}
+
+        {fresh && !showSetup && !plan && !planLoading && insights.length > 0 && (
           <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-3.5">
             <p className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-ink-soft)]">
               <Lightbulb size={12} />
@@ -914,7 +1064,14 @@ export function AgentPanel({
           </div>
         )}
 
-        {showSetup ? null : fresh ? (
+        {showSetup ? null : fresh && (plan || planLoading) ? (
+          // Today already suggests what to do; just invite them to talk.
+          <p className="py-2 text-center text-xs text-[color:var(--almanac-ink-soft)]">
+            {inputMode === "voice"
+              ? "Or tap the mic and tell me what's on your mind."
+              : "Or tell me what's on your mind."}
+          </p>
+        ) : fresh ? (
           <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
             <p className="max-w-sm text-sm leading-6 text-[color:var(--almanac-ink-soft)]">
               {inputMode === "voice"
@@ -1347,6 +1504,163 @@ function VoiceControls({
           <span aria-hidden />
         )}
       </div>
+    </div>
+  );
+}
+
+
+/** Short, friendly date: "Today", "Tomorrow", "Fri", or "Dec 20". */
+function dueLabel(date: string) {
+  const d = new Date(`${date.slice(0, 10)}T00:00`);
+  if (Number.isNaN(d.getTime())) return date;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.round((d.getTime() - today.getTime()) / 86_400_000);
+  if (days < 0) return "Overdue";
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days < 7) return d.toLocaleDateString("en", { weekday: "short" });
+  return d.toLocaleDateString("en", { month: "short", day: "numeric" });
+}
+
+/**
+ * The Agent's home when no conversation is open: the daily plan's summary,
+ * up to 3 next steps, what the agent did on its own (with Undo), and what's
+ * coming up.
+ */
+function TodayView({
+  plan,
+  loading,
+  doneSteps,
+  recentAuto,
+  comingUp,
+  onChat,
+  onOpen,
+  onCompleteTask,
+  onUndo,
+}: {
+  plan: TodayPlan | null;
+  loading: boolean;
+  doneSteps: Set<number>;
+  recentAuto: RecentAuto[];
+  comingUp: ComingUp[];
+  onChat: (text: string) => void;
+  onOpen: (tab: string) => void;
+  onCompleteTask: (index: number, taskId: string) => void;
+  onUndo: (id: string) => void;
+}) {
+  const steps = plan?.next_steps ?? [];
+  const sectionTitle =
+    "text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-ink-soft)]";
+  const pill =
+    "shrink-0 rounded-lg border border-[color:var(--almanac-rule)] px-2.5 py-1 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]";
+
+  return (
+    <div className="grid gap-3 rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-4">
+      <div>
+        <p className={`flex items-center gap-1.5 ${sectionTitle}`}>
+          <Sparkles size={12} />
+          Today
+        </p>
+        {loading ? (
+          <p className="mt-2 flex items-center gap-2 text-sm text-[color:var(--almanac-ink-soft)]">
+            <Loader2 className="animate-spin" size={14} />
+            Preparing your day…
+          </p>
+        ) : plan?.summary ? (
+          <p className="mt-1.5 text-sm leading-6 text-[color:var(--almanac-ink)]">{plan.summary}</p>
+        ) : null}
+      </div>
+
+      {steps.length ? (
+        <ol className="grid gap-2">
+          {steps.map((step, i) => {
+            const done = doneSteps.has(i);
+            return (
+              <li
+                className={[
+                  "flex items-start justify-between gap-3 rounded-xl bg-[color:var(--almanac-paper-deep)] px-3 py-2.5",
+                  done ? "opacity-55" : "",
+                ].join(" ")}
+                key={`${i}-${step.title}`}
+              >
+                <div className="min-w-0">
+                  <p className={["text-sm font-medium text-[color:var(--almanac-ink)]", done ? "line-through" : ""].join(" ")}>
+                    {step.title}
+                  </p>
+                  <p className="mt-0.5 text-xs leading-5 text-[color:var(--almanac-ink-soft)]">{step.why}</p>
+                </div>
+                {done ? (
+                  <span className="shrink-0 text-xs text-[color:var(--almanac-ink-soft)]">Done</span>
+                ) : step.kind === "task" && step.task_id ? (
+                  <button className={pill} onClick={() => onCompleteTask(i, step.task_id as string)} type="button">
+                    Mark done
+                  </button>
+                ) : step.kind === "session" ? (
+                  <button className={pill} onClick={() => onOpen("sessions")} type="button">
+                    Start session
+                  </button>
+                ) : step.kind === "open" && step.tab ? (
+                  <button className={pill} onClick={() => onOpen(step.tab as string)} type="button">
+                    Open
+                  </button>
+                ) : (
+                  <button className={pill} onClick={() => onChat(step.prompt || step.title)} type="button">
+                    Talk it through
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+
+      {recentAuto.length ? (
+        <div>
+          <p className={sectionTitle}>Done for you</p>
+          <ul className="mt-1.5 grid gap-1">
+            {recentAuto.slice(0, 5).map((a) => (
+              <li className="flex items-center gap-2 text-xs text-[color:var(--almanac-ink)]" key={a.id}>
+                <Check className="shrink-0 text-[#6f9e6f]" size={12} />
+                <span className={["min-w-0 flex-1 truncate", a.undone ? "line-through opacity-60" : ""].join(" ")}>
+                  {a.detail}
+                </span>
+                {a.undone ? (
+                  <span className="text-[color:var(--almanac-ink-soft)]">undone</span>
+                ) : (
+                  <button className="font-medium underline-offset-2 hover:underline" onClick={() => onUndo(a.id)} type="button">
+                    Undo
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {comingUp.length ? (
+        <div>
+          <p className={sectionTitle}>Coming up</p>
+          <ul className="mt-1.5 grid gap-1">
+            {comingUp.slice(0, 5).map((c) => (
+              <li className="flex items-center justify-between gap-2 text-xs" key={`${c.kind}-${c.id}`}>
+                <span className="min-w-0 truncate text-[color:var(--almanac-ink)]">
+                  {c.kind === "goal" ? "Target: " : ""}
+                  {c.title}
+                </span>
+                <span
+                  className={[
+                    "shrink-0",
+                    dueLabel(c.date) === "Overdue" ? "text-[#c4697a]" : "text-[color:var(--almanac-ink-soft)]",
+                  ].join(" ")}
+                >
+                  {dueLabel(c.date)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

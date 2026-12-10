@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { runBrain } from "@/lib/agent/brain";
 import { refreshInsightsForUser } from "@/lib/agent/insights";
 import { indexWorkspaceForUser } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv } from "@/lib/env";
@@ -36,16 +37,39 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const summary = { users: 0, insights: 0, indexed: 0, failures: [] as string[] };
+  const summary = { users: 0, insights: 0, plans: 0, indexed: 0, failures: [] as string[] };
   const canEmbed = hasOpenAIEnv();
+
+  // Students active in the last 14 days get a daily plan from the planner;
+  // everyone else keeps the cheap rule-based insights.
+  const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const [recentMessages, recentEvents] = await Promise.all([
+    admin.from("agent_messages").select("user_id").gte("created_at", since).limit(5000),
+    admin.from("agent_events").select("user_id").gte("created_at", since).limit(5000),
+  ]);
+  const active = new Set(
+    [...(recentMessages.data ?? []), ...(recentEvents.data ?? [])].map((r) => r.user_id as string),
+  );
 
   for (const profile of profiles ?? []) {
     const userId = profile.id as string;
     summary.users += 1;
     try {
-      const insights = await refreshInsightsForUser(admin, userId);
-      if (insights.ok) summary.insights += insights.count;
-      else summary.failures.push(`${userId}: insights — ${insights.detail}`);
+      let planned = false;
+      if (canEmbed && active.has(userId)) {
+        try {
+          await runBrain(admin, userId);
+          summary.plans += 1;
+          planned = true;
+        } catch (e) {
+          summary.failures.push(`${userId}: plan — ${e instanceof Error ? e.message : "failed"}`);
+        }
+      }
+      if (!planned) {
+        const insights = await refreshInsightsForUser(admin, userId);
+        if (insights.ok) summary.insights += insights.count;
+        else summary.failures.push(`${userId}: insights — ${insights.detail}`);
+      }
 
       if (canEmbed) {
         const index = await indexWorkspaceForUser(admin, userId);
