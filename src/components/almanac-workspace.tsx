@@ -936,32 +936,147 @@ function PrefsPopup({
         </div>
       </div>
 
-      {/* Download your data, and links to the privacy policy and terms. */}
+      {/* Download or delete your data, plus the privacy policy and terms. */}
       <YourDataSection />
-
-      {/* Danger zone — bulk-reset destructive actions, intentionally last. */}
-      <DangerZone />
     </div>
   );
 }
 
+type DeleteOption = {
+  id: "sessions" | "activities" | "awards" | "account";
+  label: string;
+  detail: string;
+};
+
+const DELETE_OPTIONS: DeleteOption[] = [
+  { id: "sessions", label: "Guided sessions", detail: "All saved sessions and the notes made from them." },
+  { id: "activities", label: "Activities", detail: "Every activity. Linked notes and goals stay." },
+  { id: "awards", label: "Awards", detail: "Every award. Linked notes and goals stay." },
+  {
+    id: "account",
+    label: "My account",
+    detail: "Your account and everything in it, permanently. You'll be signed out.",
+  },
+];
+
+/** Download your data, or delete parts of it (or the whole account). */
 function YourDataSection() {
+  const [confirming, setConfirming] = useState<DeleteOption["id"] | null>(null);
+  const [typed, setTyped] = useState("");
+  const [running, setRunning] = useState(false);
+
+  function close() {
+    setConfirming(null);
+    setTyped("");
+  }
+
+  async function runDelete(id: DeleteOption["id"]) {
+    setRunning(true);
+    try {
+      const actions = await import("@/app/dashboard/actions");
+      if (id === "account") {
+        const res = await actions.deleteMyAccount(typed);
+        if (!res.ok) throw new Error(res.error);
+        window.location.assign(
+          `/login?message=${encodeURIComponent("Your account and all of its data were deleted.")}`,
+        );
+        return;
+      }
+      const res =
+        id === "sessions"
+          ? await actions.deleteAllGuidedSessions()
+          : id === "activities"
+            ? await actions.deleteAllActivities()
+            : await actions.deleteAllAwards();
+      if (!res.ok) throw new Error(res.error);
+      const noun = id === "sessions" ? "session" : id === "activities" ? "activit" : "award";
+      const plural = id === "activities" ? (res.count === 1 ? "y" : "ies") : res.count === 1 ? "" : "s";
+      toast.success(`Deleted ${res.count} ${noun}${plural}.`);
+      close();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setRunning(false);
+    }
+  }
+
   return (
     <details className="border-t border-[color:var(--almanac-rule)] py-3.5">
       <summary className="cursor-pointer list-none text-[0.88rem] font-medium text-[color:var(--almanac-ink)]">
         Your data
       </summary>
-      <p className="mt-2 text-[0.7rem] leading-4 text-[color:var(--almanac-ink-soft)]">
-        Download a copy of everything Cultivr stores for you (profile, activities, awards, goals,
-        notes, sessions and more) as a file.
-      </p>
+
       <a
-        className="mt-2 inline-flex h-8 items-center rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+        className="mt-3 inline-flex h-8 items-center rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
         download
         href="/api/account/export"
       >
         Download my data
       </a>
+
+      <p className="mt-4 text-[0.68rem] font-semibold uppercase tracking-wide text-[color:var(--almanac-ink-soft)]">
+        Delete
+      </p>
+      <ul className="mt-1 divide-y divide-[color:var(--almanac-rule)]">
+        {DELETE_OPTIONS.map((option) => {
+          const open = confirming === option.id;
+          const isAccount = option.id === "account";
+          return (
+            <li className="py-2" key={option.id}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[0.78rem] text-[color:var(--almanac-ink)]">{option.label}</span>
+                {!open ? (
+                  <button
+                    className="text-[0.72rem] font-medium text-[#b0432e] hover:underline"
+                    onClick={() => {
+                      setTyped("");
+                      setConfirming(option.id);
+                    }}
+                    type="button"
+                  >
+                    Delete
+                  </button>
+                ) : null}
+              </div>
+              {open ? (
+                <div className="mt-1.5 grid gap-2">
+                  <p className="text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
+                    {`${option.detail} This can't be undone.`}
+                  </p>
+                  {isAccount ? (
+                    <input
+                      aria-label="Type DELETE to confirm"
+                      className="h-8 rounded-md border border-[#b0432e]/40 bg-[color:var(--almanac-paper)] px-2 text-[0.75rem] outline-none focus:border-[#b0432e]"
+                      onChange={(e) => setTyped(e.target.value)}
+                      placeholder="Type DELETE to confirm"
+                      value={typed}
+                    />
+                  ) : null}
+                  <div className="flex gap-2">
+                    <button
+                      className="h-7 rounded-md bg-[#b0432e] px-3 text-[0.7rem] font-medium text-white transition hover:bg-[#9a3826] disabled:opacity-50"
+                      disabled={running || (isAccount && typed.trim().toUpperCase() !== "DELETE")}
+                      onClick={() => void runDelete(option.id)}
+                      type="button"
+                    >
+                      {running ? "Deleting…" : "Delete forever"}
+                    </button>
+                    <button
+                      className="h-7 rounded-md px-2 text-[0.7rem] font-medium text-[color:var(--almanac-ink-soft)] hover:text-[color:var(--almanac-ink)]"
+                      disabled={running}
+                      onClick={close}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+
       <p className="mt-3 text-[0.68rem] text-[color:var(--almanac-ink-soft)]">
         <a className="underline underline-offset-2" href="/privacy" rel="noreferrer" target="_blank">
           Privacy Policy
@@ -972,188 +1087,6 @@ function YourDataSection() {
         </a>
       </p>
     </details>
-  );
-}
-
-function DeleteAccountAction() {
-  const [open, setOpen] = useState(false);
-  const [typed, setTyped] = useState("");
-  const [running, setRunning] = useState(false);
-
-  async function run() {
-    setRunning(true);
-    try {
-      const { deleteMyAccount } = await import("@/app/dashboard/actions");
-      const res = await deleteMyAccount(typed);
-      if (!res.ok) {
-        toast.error(res.error);
-        setRunning(false);
-        return;
-      }
-      window.location.href = `/login?message=${encodeURIComponent("Your account and all of its data were deleted.")}`;
-    } catch {
-      toast.error("Something went wrong. Please try again.");
-      setRunning(false);
-    }
-  }
-
-  return (
-    <div className="rounded-lg border border-[#b0432e]/40 bg-[#b0432e]/[0.06] p-3">
-      <p className="text-[0.78rem] font-medium text-[color:var(--almanac-ink)]">Delete my account</p>
-      <p className="mt-1 text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
-        Permanently deletes your account and everything in it: profile, activities, awards, goals,
-        notes, sessions, uploads and agent history. Download your data first if you want a copy.
-      </p>
-      {open ? (
-        <div className="mt-2 grid gap-2">
-          <input
-            aria-label="Type DELETE to confirm"
-            className="h-8 rounded-md border border-[#b0432e]/40 bg-[color:var(--almanac-paper)] px-2 text-[0.75rem] outline-none focus:border-[#b0432e]"
-            onChange={(e) => setTyped(e.target.value)}
-            placeholder="Type DELETE to confirm"
-            value={typed}
-          />
-          <div className="flex gap-2">
-            <button
-              className="h-8 rounded-md bg-[#b0432e] px-3 text-[0.72rem] font-medium text-white transition hover:bg-[#9a3826] disabled:opacity-50"
-              disabled={running || typed.trim().toUpperCase() !== "DELETE"}
-              onClick={run}
-              type="button"
-            >
-              {running ? "Deleting…" : "Delete my account forever"}
-            </button>
-            <button
-              className="h-8 rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)] transition hover:text-[color:var(--almanac-ink)]"
-              disabled={running}
-              onClick={() => {
-                setOpen(false);
-                setTyped("");
-              }}
-              type="button"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button
-          className="mt-2 h-8 rounded-md border border-[#b0432e]/40 px-3 text-[0.72rem] font-medium text-[#b0432e] transition hover:bg-[#b0432e]/10"
-          onClick={() => setOpen(true)}
-          type="button"
-        >
-          Delete my account
-        </button>
-      )}
-    </div>
-  );
-}
-
-function DangerZone() {
-  return (
-    <details className="border-t border-[color:var(--almanac-rule)] py-3.5">
-      <summary className="cursor-pointer list-none text-[0.88rem] font-medium text-[#b0432e]">
-        Danger zone
-      </summary>
-      <p className="mt-2 text-[0.7rem] leading-4 text-[color:var(--almanac-ink-soft)]">
-        These actions permanently delete your data and cannot be undone.
-      </p>
-      <div className="mt-3 grid gap-2">
-        <DangerAction
-          confirmLabel="Delete all guided sessions"
-          description="Removes every saved guided session and the notes generated from them. Activity/award links survive but the sessions and their summaries are gone."
-          label="Delete all guided sessions"
-          onConfirm={async () => {
-            const { deleteAllGuidedSessions } = await import("@/app/dashboard/actions");
-            const res = await deleteAllGuidedSessions();
-            return res.ok ? `Deleted ${res.count} session${res.count === 1 ? "" : "s"}.` : res.error;
-          }}
-        />
-        <DangerAction
-          confirmLabel="Delete all activities"
-          description="Removes every activity. Linked notes and goals stay but lose the activity reference."
-          label="Delete all activities"
-          onConfirm={async () => {
-            const { deleteAllActivities } = await import("@/app/dashboard/actions");
-            const res = await deleteAllActivities();
-            return res.ok ? `Deleted ${res.count} activit${res.count === 1 ? "y" : "ies"}.` : res.error;
-          }}
-        />
-        <DangerAction
-          confirmLabel="Delete all awards"
-          description="Removes every award. Linked notes and goals stay but lose the award reference."
-          label="Delete all awards"
-          onConfirm={async () => {
-            const { deleteAllAwards } = await import("@/app/dashboard/actions");
-            const res = await deleteAllAwards();
-            return res.ok ? `Deleted ${res.count} award${res.count === 1 ? "" : "s"}.` : res.error;
-          }}
-        />
-        <DeleteAccountAction />
-      </div>
-    </details>
-  );
-}
-
-function DangerAction({
-  confirmLabel,
-  description,
-  label,
-  onConfirm,
-}: {
-  confirmLabel: string;
-  description: string;
-  label: string;
-  onConfirm: () => Promise<string>;
-}) {
-  const [stage, setStage] = useState<"idle" | "confirming" | "running" | "done">("idle");
-
-  async function run() {
-    setStage("running");
-    try {
-      const result = await onConfirm();
-      toast.success(result);
-      setStage("done");
-      setTimeout(() => setStage("idle"), 2000);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Something went wrong.");
-      setStage("idle");
-    }
-  }
-
-  return (
-    <div className="rounded-lg border border-[#b0432e]/25 bg-[#b0432e]/[0.04] p-3">
-      <p className="text-[0.78rem] font-medium text-[color:var(--almanac-ink)]">{label}</p>
-      <p className="mt-1 text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
-        {description}
-      </p>
-      {stage === "confirming" ? (
-        <div className="mt-2 flex gap-2">
-          <button
-            className="h-8 rounded-md bg-[#b0432e] px-3 text-[0.72rem] font-medium text-white transition hover:bg-[#9a3826]"
-            onClick={run}
-            type="button"
-          >
-            Yes, delete forever
-          </button>
-          <button
-            className="h-8 rounded-md border border-[color:var(--almanac-rule)] px-3 text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)] transition hover:text-[color:var(--almanac-ink)]"
-            onClick={() => setStage("idle")}
-            type="button"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <button
-          className="mt-2 h-8 rounded-md border border-[#b0432e]/40 px-3 text-[0.72rem] font-medium text-[#b0432e] transition hover:bg-[#b0432e]/10 disabled:opacity-60"
-          disabled={stage === "running"}
-          onClick={() => setStage("confirming")}
-          type="button"
-        >
-          {stage === "running" ? "Deleting…" : stage === "done" ? "Done" : confirmLabel}
-        </button>
-      )}
-    </div>
   );
 }
 
