@@ -17,6 +17,11 @@ const RULES = {
     { limit: 20, seconds: 60 },
     { limit: 400, seconds: 86_400 },
   ],
+  // Live profile notes: one call per student turn during profile setup.
+  notes: [
+    { limit: 20, seconds: 60 },
+    { limit: 400, seconds: 86_400 },
+  ],
   speak: [
     { limit: 40, seconds: 60 },
     { limit: 800, seconds: 86_400 },

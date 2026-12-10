@@ -122,3 +122,23 @@ i {
 [data-cultvr-appearance="dark"] textarea::placeholder {
   color: var(--almanac-ink-soft);
 }
+
+/* Live profile notes: a new note pops in. */
+@keyframes notesPop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.notes-pop {
+  animation: notesPop 320ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .notes-pop {
+    animation: none;
+  }
+}
