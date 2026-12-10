@@ -63,6 +63,7 @@ export function ProfileNotesBoard({
         {open ? (
           <div className="max-h-[40vh] overflow-y-auto border-t border-[color:var(--almanac-rule)] p-2.5">
             <Sections fresh={fresh} notes={notes} />
+            <BoardFooter />
           </div>
         ) : null}
       </div>
@@ -80,11 +81,18 @@ export function ProfileNotesBoard({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
         <Sections fresh={fresh} notes={notes} />
-        <p className="mt-2.5 px-1 text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
-          Notes fill in as you talk. Save them with the cards in the chat.
-        </p>
+        <BoardFooter />
       </div>
     </aside>
+  );
+}
+
+function BoardFooter() {
+  return (
+    <p className="mt-2.5 px-1 text-[0.68rem] leading-4 text-[color:var(--almanac-ink-soft)]">
+      Notes fill in as you talk. Something wrong? Just say so. Save them
+      with the cards in the chat.
+    </p>
   );
 }
 

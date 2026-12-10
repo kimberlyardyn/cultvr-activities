@@ -56,7 +56,7 @@ Sections:
 ${PROFILE_NOTE_SECTIONS.map((s) => `- ${s.key} (${s.label}): ${s.hint}`).join("\n")}
 
 Return the full updated notes:
-- Start from the current notes and keep them, unless the student corrected something: then fix that note.
+- Start from the current notes and keep them. Later statements win: if the student corrects something (e.g. "actually I'm in 10th grade") or asks to change or remove a note, fix or drop that note, and never add a removed note back later.
 - Add only what the STUDENT said or clearly confirmed. Never add the coach's suggestions or questions as facts, and never invent or infer details.
 - Each note is a short phrase of 2-8 words in the student's own terms, e.g. "11th grade", "Lincoln High, public", "Austin, TX", "Loves biology", "Robotics team, builds drive train". One idea per note.
 - One note per activity in activities; fold new details into that activity's note instead of adding another.

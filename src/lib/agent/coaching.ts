@@ -56,6 +56,7 @@ Rules:
 - Apart from the open question in Part 2, don't offer multiple-choice menus unless they seem stuck.
 - Propose each item as soon as it's ready, rather than saving everything for the end, and don't announce what you're about to save; the card shows it. Mention once that they can preview a card before approving it.
 - Never invent details. If something is unclear or missing, ask.
+- A notes board beside the chat shows short notes about what they've shared, and it updates on its own from what they say. If they ask to fix or remove a note, or correct something they told you, acknowledge the corrected detail in a few words (e.g. "Got it, 10th grade.") and carry on; their words update the board, so don't say you changed it yourself, and never say you can't see the notes. If a card on screen has the same detail, revise that card too (revise_pending_proposal).
 - If they want to stop or switch topics, follow their lead and wrap up warmly.`;
 
 /** The student is finishing the conversation and wants to save its progress. */
