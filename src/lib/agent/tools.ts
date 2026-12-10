@@ -228,6 +228,62 @@ export const WRITE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    type: "function",
+    name: "remember",
+    description:
+      "Save something you learned about the student to your long-term memory, so future conversations and plans can use it (a strength, interest, goal theme, preference, gap, essay idea, or college fit). Runs automatically; the student can undo it. Use it for durable facts, not small talk, and don't announce routine memories at length.",
+    parameters: {
+      type: "object",
+      properties: {
+        memory_type: {
+          type: "string",
+          enum: ["theme", "strength", "gap", "activity_evidence", "essay_seed", "college_fit", "coaching_preference"],
+          description: "What kind of memory this is.",
+        },
+        label: { type: "string", description: "Short label (2-80 characters), e.g. 'Loves marine biology'." },
+        summary: { type: "string", description: "One or two sentences with the specifics, in plain words." },
+        reason: reasonParam,
+      },
+      required: ["memory_type", "label", "summary", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "complete_task",
+    description:
+      "Mark one of the student's open tasks as done, ONLY when the student says they finished it. Use the exact task id from the open tasks list. Runs automatically; the student can undo it.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "Exact id of the open task (from the list in brackets)." },
+        task_title: { type: "string", description: "The task's title, for the confirmation." },
+        reason: reasonParam,
+      },
+      required: ["task_id", "task_title", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "update_goal",
+    description:
+      "Propose changing one of the student's existing goals: mark it achieved (or active again), move its target date, or sharpen its title. Use the exact goal id from the goals list. The student must approve before it is saved.",
+    parameters: {
+      type: "object",
+      properties: {
+        goal_id: { type: "string", description: "Exact id of the goal (from the list in brackets)." },
+        goal_title: { type: "string", description: "The goal's current title, for the card." },
+        status: { type: "string", enum: ["active", "achieved"], description: "Optional new status." },
+        target_date: { type: "string", description: "Optional new target date, YYYY-MM-DD." },
+        new_title: { type: "string", description: "Optional clearer title." },
+        reason: reasonParam,
+      },
+      required: ["goal_id", "goal_title", "reason"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export const READ_TOOLS = [
@@ -325,6 +381,25 @@ export const toolArgSchemas = {
     current_priority: z.enum(CURRENT_PRIORITY_VALUES).nullish(),
     reason: z.string().max(400).nullish(),
   }),
+  remember: z.object({
+    memory_type: z.enum(["theme", "strength", "gap", "activity_evidence", "essay_seed", "college_fit", "coaching_preference"]),
+    label: z.string().min(2).max(80),
+    summary: z.string().min(2).max(600),
+    reason: z.string().max(400).nullish(),
+  }),
+  complete_task: z.object({
+    task_id: z.string().uuid(),
+    task_title: z.string().max(160).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
+  update_goal: z.object({
+    goal_id: z.string().uuid(),
+    goal_title: z.string().max(160).nullish(),
+    status: z.enum(["active", "achieved"]).nullish(),
+    target_date: z.string().max(40).nullish(),
+    new_title: z.string().min(2).max(160).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
 } satisfies Record<AgentToolName, z.ZodTypeAny>;
 
 export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> = {
@@ -336,6 +411,9 @@ export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> =
   create_activity: { label: "New activity", verb: "Add activity" },
   create_award: { label: "New award", verb: "Add award" },
   update_profile: { label: "Profile details", verb: "Save profile" },
+  remember: { label: "Remembered", verb: "Remember" },
+  complete_task: { label: "Task done", verb: "Mark done" },
+  update_goal: { label: "Update goal", verb: "Update goal" },
 };
 
 function str(value: unknown) {
@@ -383,6 +461,20 @@ export function summarizeAction(tool: AgentToolName, args: Record<string, unknow
           .filter(Boolean)
           .join(" · ") || "Profile details"
       );
+    case "remember":
+      return str(args.label) || "Note to self";
+    case "complete_task":
+      return str(args.task_title) || "Task";
+    case "update_goal": {
+      const title = str(args.new_title) || str(args.goal_title) || "Goal";
+      const change = [
+        str(args.status) === "achieved" ? "achieved" : str(args.status) === "active" ? "active again" : "",
+        str(args.target_date) ? `by ${str(args.target_date)}` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return change ? `${title} · ${change}` : title;
+    }
     default: {
       const title = str(args.title) || "(untitled)";
       const when = str(args.target_date) || str(args.due_date);

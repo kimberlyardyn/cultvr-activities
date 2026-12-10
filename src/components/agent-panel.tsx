@@ -47,7 +47,26 @@ type ChatMessage = {
   playbooks?: string[];
   /** Web pages the agent looked up for this reply. */
   sources?: Array<{ url: string; title: string }>;
+  /** Small actions the agent did itself on this turn (each can be undone). */
+  autoActions?: AutoAction[];
 };
+
+type AutoAction = { id: string | null; tool: string; summary: string; detail: string; undone?: boolean };
+
+/** A message saved on the server, as shown in the chat. */
+function fromStored(m: { role: string; text: string; data?: Record<string, unknown> }): ChatMessage {
+  const d = (m.data ?? {}) as Record<string, unknown>;
+  const role = m.role === "user" || m.role === "result" ? m.role : "agent";
+  return {
+    role,
+    text: m.text,
+    spoken: d.spoken === true || undefined,
+    trace: Array.isArray(d.trace) ? (d.trace as string[]) : undefined,
+    sources: Array.isArray(d.sources) ? (d.sources as ChatMessage["sources"]) : undefined,
+    autoActions: Array.isArray(d.autoActions) ? (d.autoActions as AutoAction[]) : undefined,
+    items: Array.isArray(d.items) ? (d.items as SavedItem[]) : undefined,
+  };
+}
 
 // Voice is the default way to talk to the agent; the student's choice of
 // voice vs. typing is remembered per browser.
@@ -157,7 +176,7 @@ export type AgentLogItem = {
   tool: string;
   args: Record<string, unknown>;
   reason?: string | null;
-  status: "executed" | "failed" | "dismissed";
+  status: "executed" | "failed" | "dismissed" | "undone";
   result: string | null;
   created_at: string;
 };
@@ -287,12 +306,36 @@ export function AgentPanel({
   const [importOpen, setImportOpen] = useState(false);
   const [lastWrapUpAt, setLastWrapUpAt] = useState(0);
 
+  // The saved conversation this chat continues, and whether it's been loaded.
+  const threadIdRef = useRef<string | null>(null);
+  const hydratedRef = useRef(false);
+
   const loadState = useCallback(async (): Promise<{ profileEmpty?: boolean } | null> => {
     if (preview) return null;
     try {
       const res = await fetch("/api/agent/state", { cache: "no-store" });
       if (!res.ok) return null;
       const data = await res.json();
+      // First load: pick up the saved conversation and pending suggestions.
+      if (!hydratedRef.current) {
+        hydratedRef.current = true;
+        const thread = data.thread as
+          | { id: string; messages: Array<{ role: string; text: string; data?: Record<string, unknown> }> }
+          | null
+          | undefined;
+        if (thread?.id) {
+          threadIdRef.current = thread.id;
+          if (thread.messages?.length) {
+            setMessages((cur) => (cur.length ? cur : thread.messages.map(fromStored)));
+          }
+        }
+        if (Array.isArray(data.pendingProposals) && data.pendingProposals.length) {
+          const saved = (data.pendingProposals as Array<Proposal & { tool: string }>).filter((p) =>
+            isAgentToolName(p.tool),
+          );
+          setProposals((cur) => [...cur, ...saved.filter((p) => !cur.some((c) => c.id === p.id))]);
+        }
+      }
       setInsights(Array.isArray(data.insights) ? data.insights : []);
       setHistory(Array.isArray(data.log) ? data.log : []);
       setSetupNeeded(Boolean(data.setupNeeded));
@@ -377,6 +420,7 @@ export function AgentPanel({
               })),
             voice: Boolean(opts?.voice),
             tzOffset: new Date().getTimezoneOffset(),
+            threadId: threadIdRef.current ?? undefined,
             activePlaybooks: activePlaybooksRef.current,
             pending: proposalsRef.current.slice(0, 20).map((p) => ({
               id: p.id,
@@ -390,6 +434,7 @@ export function AgentPanel({
         });
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || "The agent could not respond.");
+        if (typeof data.threadId === "string") threadIdRef.current = data.threadId;
         if (Array.isArray(data.activePlaybooks)) {
           activePlaybooksRef.current = (data.activePlaybooks as unknown[])
             .filter((id): id is string => typeof id === "string")
@@ -402,6 +447,10 @@ export function AgentPanel({
             text: (data.message as string) || "",
             trace: Array.isArray(data.trace) ? (data.trace as string[]) : undefined,
             playbooks: Array.isArray(data.playbooksUsed) ? (data.playbooksUsed as string[]) : undefined,
+            autoActions:
+              Array.isArray(data.autoActions) && data.autoActions.length
+                ? (data.autoActions as AutoAction[])
+                : undefined,
             sources: Array.isArray(data.sources)
               ? (data.sources as Array<{ url: string; title: string }>).filter(
                   (src) => typeof src?.url === "string" && /^https?:\/\//.test(src.url),
@@ -519,6 +568,7 @@ export function AgentPanel({
               args: a.args,
               reason: a.reason,
             })),
+            threadId: threadIdRef.current ?? undefined,
           }),
         });
         const data = await res.json();
@@ -600,6 +650,7 @@ export function AgentPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "log_dismissed",
+          proposalId: proposal.id,
           tool: proposal.tool,
           args: proposal.args,
           reason: proposal.reason,
@@ -608,6 +659,41 @@ export function AgentPanel({
     },
     [preview],
   );
+
+  /** Undo something the agent did automatically. */
+  async function undoAuto(messageIndex: number, actionId: string) {
+    try {
+      const res = await fetch("/api/agent/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: actionId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Couldn't undo that.");
+      setMessages((cur) =>
+        cur.map((m, idx) =>
+          idx === messageIndex
+            ? { ...m, autoActions: m.autoActions?.map((a) => (a.id === actionId ? { ...a, undone: true } : a)) }
+            : m,
+        ),
+      );
+      router.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't undo that.");
+    }
+  }
+
+  /** Start a fresh conversation (the old one stays saved). */
+  function newConversation() {
+    if (thinking) return;
+    voice.stop();
+    setPaused(false);
+    setMessages([]);
+    setLastWrapUpAt(0);
+    setOnboarding(false);
+    threadIdRef.current = null;
+    activePlaybooksRef.current = [];
+  }
 
   const dismissInsight = useCallback(
     (id: string) => {
@@ -713,7 +799,7 @@ export function AgentPanel({
               Cultvr Agent
             </h2>
             <p className="mt-0.5 text-sm text-[color:var(--almanac-ink-soft)]">
-              Reviews your workspace and proposes next steps. You approve before anything is saved.
+              Plans your next steps with you. Small things like checking off a task happen automatically (with Undo); everything else waits for your OK.
             </p>
           </div>
         </header>
@@ -723,6 +809,20 @@ export function AgentPanel({
         ref={scrollRef}
         className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
       >
+        {messages.length && !preview ? (
+          <div className="sticky top-0 z-10 -mt-1 flex justify-end">
+            <button
+              className="inline-flex items-center gap-1 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-2.5 py-1 text-[0.68rem] font-medium text-[color:var(--almanac-ink-soft)] transition hover:text-[color:var(--almanac-ink)] disabled:opacity-50"
+              disabled={thinking}
+              onClick={newConversation}
+              title="Start fresh. This conversation stays saved."
+              type="button"
+            >
+              <RotateCcw size={11} />
+              New conversation
+            </button>
+          </div>
+        ) : null}
         {showSetup && (
           <div className="rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] p-4">
             <p className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[color:var(--almanac-ink-soft)]">
@@ -872,6 +972,32 @@ export function AgentPanel({
                 {m.spoken && <Mic aria-label="Spoken" className="-mt-0.5 mr-1.5 inline opacity-70" size={12} />}
                 {m.text}
               </p>
+              {m.role === "agent" && m.autoActions?.length ? (
+                <div className="flex max-w-[85%] flex-wrap gap-1.5">
+                  {m.autoActions
+                    .filter((a) => a.tool !== "remember")
+                    .map((a, j) => (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-2.5 py-1 text-[0.7rem] text-[color:var(--almanac-ink)]"
+                        key={`${a.id ?? j}`}
+                      >
+                        <Check size={11} />
+                        <span className={a.undone ? "line-through opacity-60" : ""}>{a.detail}</span>
+                        {a.id && !a.undone ? (
+                          <button
+                            className="font-medium underline-offset-2 hover:underline"
+                            onClick={() => void undoAuto(i, a.id as string)}
+                            type="button"
+                          >
+                            Undo
+                          </button>
+                        ) : a.undone ? (
+                          <span className="text-[color:var(--almanac-ink-soft)]">undone</span>
+                        ) : null}
+                      </span>
+                    ))}
+                </div>
+              ) : null}
               {m.role === "agent" && m.sources?.length ? (
                 <div className="flex max-w-[85%] flex-wrap gap-1.5">
                   {m.sources.map((src) => {
@@ -930,7 +1056,9 @@ export function AgentPanel({
                 const text =
                   item.status === "dismissed" && known
                     ? `Dismissed: ${summarizeAction(item.tool as AgentToolName, item.args)}`
-                    : item.result || label;
+                    : item.status === "undone"
+                      ? `Undone: ${item.result || label}`
+                      : item.result || label;
                 return (
                   <div className="flex items-center gap-1.5 text-xs text-[color:var(--almanac-ink-soft)]" key={item.id}>
                     {item.status === "executed" ? (
@@ -1021,7 +1149,6 @@ export function AgentPanel({
               </button>
             </div>
           ) : null}
-      ) : (
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {

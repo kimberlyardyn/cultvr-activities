@@ -18,6 +18,10 @@ import {
   type PlaybookMeta,
 } from "@/lib/agent/playbooks";
 import { reserveSearches } from "@/lib/agent/search-usage";
+import { runAction } from "@/lib/agent/actions";
+import { emitEvent } from "@/lib/agent/events";
+import { tierOf } from "@/lib/agent/policy";
+import { appendMessages, ensureThread } from "@/lib/agent/threads";
 import { indexWorkspaceForUser, isIndexStale, searchWorkspace } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv, hasSupabaseEnv, isAdminEmail } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
@@ -80,6 +84,8 @@ const requestSchema = z.object({
     )
     .max(20)
     .optional(),
+  // Saved conversation to continue (optional; a new one is started if missing).
+  threadId: z.string().uuid().optional(),
   // Playbooks already loaded earlier in this conversation (ids), kept loaded.
   activePlaybooks: z.array(z.string().max(80)).max(5).optional(),
   session: z
@@ -250,6 +256,8 @@ export async function POST(request: Request) {
   let context = "No saved workspace context yet.";
   let adminInstructions = "";
   let editableIndex = "";
+  let tasksIndex = "";
+  let goalsIndex = "";
   let profileEmpty = false;
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
@@ -273,6 +281,15 @@ export async function POST(request: Request) {
     context = formatStudentContextForPrompt(studentContext) || context;
     adminInstructions = studentContext.adminInstructions;
     profileEmpty = !studentContext.activities.length && !studentContext.awards.length;
+    tasksIndex = studentContext.tasks
+      .filter((t) => t.status !== "done")
+      .slice(0, 15)
+      .map((t) => `- [${t.id}] ${t.title}${t.due_date ? ` (due ${t.due_date})` : ""}`)
+      .join("\n");
+    goalsIndex = studentContext.goals
+      .slice(0, 15)
+      .map((g) => `- [${g.id}] ${g.title} (${g.status}${g.target_date ? `, by ${g.target_date}` : ""})`)
+      .join("\n");
     editableIndex = studentContext.activities
       .slice(0, 12)
       .map(
@@ -428,6 +445,8 @@ export async function POST(request: Request) {
         content:
           `Student workspace context:\n${context}\n\n` +
           `Activities you can improve with update_activity (use the exact id in brackets):\n${editableIndex || "none yet"}\n\n` +
+          `Open tasks (use the exact id with complete_task):\n${tasksIndex || "none"}\n\n` +
+          `Goals (use the exact id with update_goal):\n${goalsIndex || "none"}\n\n` +
           `Conversation so far:\n${conversation}` +
           pendingBlock,
       },
@@ -438,6 +457,8 @@ export async function POST(request: Request) {
   const seen = new Set<string>();
   const trace: string[] = [];
   const approveIds: string[] = [];
+  // Small, reversible actions the agent took itself this turn (with Undo).
+  const autoActions: Array<{ id: string | null; tool: string; summary: string; detail: string }> = [];
   // Revised cards: the latest full args per card id.
   const revised = new Map<string, Record<string, unknown>>();
   let message = replyText(response);
@@ -517,6 +538,44 @@ export async function POST(request: Request) {
         output = approveIds.length
           ? `Saving ${approveIds.length} card(s) now. Confirm briefly that they're being saved.`
           : "None of those ids are pending. Ask the student which card they mean.";
+      } else if (isAgentToolName(item.name) && tierOf(item.name) === "auto") {
+        // Low-risk and reversible: do it now, log it with an undo recipe.
+        if (!supabase || !userId) {
+          output = "That isn't available right now.";
+        } else {
+          try {
+            const outcome = await runAction(supabase, userId, item.name, args);
+            const { data: logged } = await supabase
+              .from("agent_actions")
+              .insert({
+                user_id: userId,
+                tool: item.name,
+                args,
+                reason: typeof args.reason === "string" ? args.reason : null,
+                status: "executed",
+                result: outcome.detail,
+                source: "chat",
+                undo: outcome.undo ?? null,
+              })
+              .select("id")
+              .single();
+            autoActions.push({
+              id: (logged?.id as string | undefined) ?? null,
+              tool: item.name,
+              summary: summarizeAction(item.name, args),
+              detail: outcome.detail,
+            });
+            if (item.name === "complete_task") {
+              await emitEvent(supabase, userId, "task_completed", { title: outcome.detail });
+            }
+            output =
+              item.name === "remember"
+                ? "Saved to memory. Don't mention it unless relevant."
+                : `Done: ${outcome.detail}. Mention it in a few words; the student can undo it.`;
+          } catch (e) {
+            output = `Couldn't do that: ${e instanceof Error ? e.message : "error"}.`;
+          }
+        }
       } else if (isAgentToolName(item.name)) {
         const key = `${item.name}:${JSON.stringify(args)}`;
         if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
@@ -569,8 +628,47 @@ export async function POST(request: Request) {
       : "Tell me a bit more about what you want to work on, and I will take it from there.";
   }
 
+  // Save the turn and any new suggestions, so they survive reloads and devices.
+  // (Guided sessions save their own transcripts, so they're skipped here.)
+  let threadId: string | null = null;
+  if (supabase && userId && !parsed.data.session) {
+    threadId = await ensureThread(supabase, userId, parsed.data.threadId);
+    const lastUser = [...parsed.data.messages].reverse().find((m) => m.role === "user");
+    await appendMessages(supabase, userId, threadId, [
+      ...(lastUser ? [{ role: "user" as const, text: lastUser.content, data: { spoken: Boolean(parsed.data.voice) } }] : []),
+      {
+        role: "agent" as const,
+        text: message,
+        data: {
+          trace,
+          sources: [...sources.values()].slice(0, 8),
+          autoActions,
+        },
+      },
+    ]);
+    if (proposals.length) {
+      const expires = new Date(Date.now() + 14 * 86_400_000).toISOString();
+      const { error } = await supabase.from("agent_actions").insert(
+        proposals.map((p) => ({
+          user_id: userId,
+          tool: p.tool,
+          args: p.args,
+          reason: p.reason ?? null,
+          status: "proposed",
+          result: null,
+          source: "chat",
+          proposal_id: p.id,
+          expires_at: expires,
+        })),
+      );
+      if (error) console.error("Saving proposals failed:", error.message);
+    }
+  }
+
   return NextResponse.json({
     message,
+    threadId,
+    autoActions,
     proposedActions: proposals,
     approveIds,
     sources: [...sources.values()].slice(0, 8),

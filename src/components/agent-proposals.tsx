@@ -276,6 +276,7 @@ export function logDismissedProposal(proposal: AgentProposal) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       action: "log_dismissed",
+      proposalId: proposal.id,
       tool: proposal.tool,
       args: proposal.args,
       reason: proposal.reason,
