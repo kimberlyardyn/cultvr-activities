@@ -7,7 +7,6 @@ import {
   Check,
   ExternalLink,
   FileText,
-  Hand,
   Keyboard,
   Lightbulb,
   ListChecks,
@@ -15,12 +14,12 @@ import {
   MessageCircle,
   Mic,
   MinusCircle,
-  Pause,
   Play,
   RotateCcw,
   Search,
   Sparkles,
   Square,
+  Volume2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -110,12 +109,6 @@ function SetupOption({
   );
 }
 
-const VOICE_LABELS: Record<Exclude<VoicePhase, "off">, string> = {
-  listening: "Listening… go ahead",
-  hearing: "Hearing you…",
-  thinking: "Thinking…",
-  speaking: "Speaking",
-};
 type Proposal = {
   id: string;
   tool: AgentToolName;
@@ -434,7 +427,6 @@ export function AgentPanel({
     voiceStop();
   }, [voiceStop]);
   const voiceOn = voice.phase !== "off";
-  const speaking = voice.phase === "speaking";
 
   function pauseVoice() {
     voiceStop();
@@ -959,159 +951,45 @@ export function AgentPanel({
       {/* Input area: pinned to the bottom of the screen on phones (where the
           page scrolls); in place on desktop (where the chat box scrolls). */}
       <div className="sticky bottom-0 z-10 -mx-2 grid gap-2 bg-[color:var(--almanac-paper)] px-2 pb-2 pt-1 lg:static lg:mx-0 lg:bg-transparent lg:p-0">
-      {hasProgress && !thinking && !preview ? (
-        <div className="flex justify-end">
-          <button
-            className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-1 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
-            onClick={wrapUp}
-            title="Review everything from this conversation that can be saved to your profile"
-            type="button"
-          >
-            <BookmarkCheck size={13} />
-            Wrap up &amp; save progress
-          </button>
-        </div>
-      ) : null}
       {error && <p className="text-xs text-[#c4697a]">{error}</p>}
-      {voice.notice && !voiceOn && (
-        <p className="text-xs text-[color:var(--almanac-ink-soft)]">{voice.notice}</p>
-      )}
-
-      {voiceOn && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-2 text-xs text-[color:var(--almanac-ink)]">
-          <span className="flex items-center gap-2">
-            <span
-              className={[
-                "size-2 rounded-full",
-                voice.phase === "listening" || voice.phase === "hearing"
-                  ? "bg-[#c4697a]"
-                  : "bg-[color:var(--almanac-ink-soft)]",
-                voice.phase === "hearing" || voice.phase === "speaking" ? "animate-pulse" : "",
-              ].join(" ")}
-            />
-            {voice.phase === "off" ? "" : VOICE_LABELS[voice.phase]}
-          </span>
-          <span className="flex items-center gap-1">
-            {(voice.phase === "listening" || voice.phase === "hearing") && (
-              <button
-                className="rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
-                onClick={voice.finishTurn}
-                type="button"
-              >
-                Done talking
-              </button>
-            )}
-            {voice.phase === "speaking" && (
-              <button
-                className="rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
-                onClick={stopVoice}
-                type="button"
-              >
-                End
-              </button>
-            )}
-            <button
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition hover:bg-black/5"
-              onClick={pauseVoice}
-              type="button"
-            >
-              <Pause size={12} />
-              Pause
-            </button>
-          </span>
-        </div>
-      )}
-
-      {paused && !voiceOn && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-2 text-xs text-[color:var(--almanac-ink)]">
-          <span className="flex items-center gap-2">
-            <Pause size={12} />
-            Paused. Your conversation is kept, and the mic is off.
-          </span>
-          <button
-            className="rounded-md px-2 py-1 font-medium text-[color:var(--almanac-ink-soft)] transition hover:bg-black/5"
-            onClick={() => setPaused(false)}
-            type="button"
-          >
-            End
-          </button>
-        </div>
-      )}
 
       {inputMode === "voice" ? (
-        <div className="flex items-center gap-3">
-          <button
-            aria-label={
-              speaking
-                ? "Interrupt and talk"
-                : voiceOn
-                  ? "End voice conversation"
+        <VoiceControls
+          compact={compact}
+          fresh={fresh}
+          notice={voiceOn ? null : voice.notice}
+          onOrb={
+            voice.phase === "speaking"
+              ? () => voice.interrupt()
+              : voice.phase === "listening" || voice.phase === "hearing"
+                ? voice.finishTurn
+                : voice.phase === "thinking"
+                  ? undefined
                   : paused
-                    ? "Resume conversation"
-                    : "Tap to talk"
-            }
-            className={[
-              "relative inline-flex shrink-0 items-center justify-center rounded-full transition",
-              compact ? "size-12" : "size-14",
-              speaking
-                ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] hover:opacity-90"
-                : voiceOn
-                ? "bg-[#c4697a] text-white hover:opacity-90"
-                : "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] shadow-[0_8px_24px_rgba(31,36,51,0.25)] hover:opacity-90",
-            ].join(" ")}
-            onClick={
-              speaking ? () => voice.interrupt() : voiceOn ? stopVoice : paused ? resumeVoice : startVoice
-            }
-            title={
-              speaking
-                ? "Interrupt and talk"
-                : voiceOn
-                  ? "End voice conversation"
-                  : paused
-                    ? "Resume conversation"
-                    : "Tap to talk"
-            }
-            type="button"
-          >
-            {!voiceOn && fresh ? (
-              <span
-                aria-hidden
-                className="absolute inset-0 animate-ping rounded-full bg-[color:var(--almanac-ink)] opacity-15"
-              />
-            ) : null}
-            {speaking ? (
-              <Hand size={compact ? 20 : 22} />
-            ) : voiceOn ? (
-              <Square size={18} />
-            ) : paused ? (
-              <Play size={compact ? 20 : 22} />
-            ) : (
-              <Mic size={compact ? 20 : 22} />
-            )}
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-[color:var(--almanac-ink)]">
-              {speaking ? "Tap to interrupt" : voiceOn ? "Voice conversation on" : paused ? "Paused" : "Tap to talk"}
-            </p>
-            <p className="text-xs text-[color:var(--almanac-ink-soft)]">
-              {speaking
-                ? "Or just start talking. I'll stop and listen."
-                : voiceOn
-                ? "Pause anytime, or tap the red button to end."
-                : paused
-                  ? "Tap to pick up where you left off."
-                  : "I will listen, then answer out loud."}
-            </p>
-          </div>
-          <button
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[color:var(--almanac-rule)] px-2.5 py-1.5 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
-            onClick={() => switchInputMode("text")}
-            type="button"
-          >
-            <Keyboard size={13} />
-            Type instead
-          </button>
-        </div>
+                    ? resumeVoice
+                    : startVoice
+          }
+          onSave={!voiceOn && hasProgress && !thinking && !preview ? wrapUp : undefined}
+          onStop={voiceOn ? pauseVoice : undefined}
+          onType={() => switchInputMode("text")}
+          phase={voice.phase}
+          stopped={paused}
+        />
+      ) : (
+        <>
+          {hasProgress && !thinking && !preview ? (
+            <div className="flex justify-end">
+              <button
+                className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)] px-3 py-1 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+                onClick={wrapUp}
+                title="Review everything from this conversation that can be saved to your profile"
+                type="button"
+              >
+                <BookmarkCheck size={13} />
+                Wrap up &amp; save progress
+              </button>
+            </div>
+          ) : null}
       ) : (
       <form
         className="flex items-end gap-2"
@@ -1156,6 +1034,7 @@ export function AgentPanel({
           Send
         </button>
       </form>
+        </>
       )}
       </div>
 
@@ -1163,5 +1042,153 @@ export function AgentPanel({
         <ResumeImportModal existingActivities={[]} existingAwards={[]} onClose={handleImportClose} />
       )}
     </section>
+  );
+}
+
+/**
+ * Voice-first controls: one orb that does the right thing for the moment,
+ * a single caption, and two small buttons (Type, Stop). Stopping keeps the
+ * conversation; tapping the orb again continues it.
+ */
+function VoiceControls({
+  phase,
+  stopped,
+  fresh,
+  compact,
+  notice,
+  onOrb,
+  onStop,
+  onType,
+  onSave,
+}: {
+  phase: VoicePhase;
+  /** Mic is off but a conversation is in progress (continue, don't restart). */
+  stopped: boolean;
+  fresh: boolean;
+  compact: boolean;
+  notice: string | null;
+  onOrb?: () => void;
+  onStop?: () => void;
+  onType: () => void;
+  onSave?: () => void;
+}) {
+  const listening = phase === "listening" || phase === "hearing";
+  const caption =
+    notice ??
+    (phase === "speaking"
+      ? "Tap or just talk to interrupt"
+      : phase === "hearing"
+        ? "Hearing you… tap when done"
+        : phase === "listening"
+          ? "Listening… tap when done"
+          : phase === "thinking"
+            ? "Thinking…"
+            : stopped
+              ? "Tap to continue"
+              : "Tap to talk");
+  const orbLabel =
+    phase === "speaking"
+      ? "Interrupt and talk"
+      : listening
+        ? "Done talking, send now"
+        : phase === "thinking"
+          ? "Thinking"
+          : stopped
+            ? "Continue the conversation"
+            : "Start talking";
+  const iconSize = compact ? 22 : 26;
+
+  return (
+    <div className="grid gap-2">
+      {onSave ? (
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[color:var(--almanac-ink-soft)]">
+          <span>Save what we covered?</span>
+          <button
+            className="inline-flex items-center gap-1 rounded-full border border-[color:var(--almanac-rule)] px-2.5 py-1 font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+            onClick={onSave}
+            type="button"
+          >
+            <BookmarkCheck size={12} />
+            Review &amp; save
+          </button>
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+        <button
+          className="inline-flex items-center gap-1.5 justify-self-start rounded-full border border-[color:var(--almanac-rule)] px-3 py-1.5 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+          onClick={onType}
+          type="button"
+        >
+          <Keyboard size={13} />
+          Type
+        </button>
+
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            aria-label={orbLabel}
+            className={[
+              "relative inline-flex items-center justify-center rounded-full transition duration-200 disabled:cursor-default",
+              compact ? "size-14" : "size-16",
+              phase === "speaking"
+                ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]"
+                : listening
+                  ? "bg-[#c4697a] text-white"
+                  : phase === "thinking"
+                    ? "bg-[color:var(--almanac-ink)]/80 text-[color:var(--almanac-paper)]"
+                    : stopped
+                      ? "border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] text-[color:var(--almanac-ink)]"
+                      : "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)] shadow-[0_8px_24px_rgba(31,36,51,0.25)]",
+              phase === "hearing" ? "scale-110" : "",
+              onOrb ? "hover:opacity-90" : "",
+            ].join(" ")}
+            disabled={!onOrb}
+            onClick={onOrb}
+            title={orbLabel}
+            type="button"
+          >
+            {/* Halo: invites the first tap, shows listening, and the agent speaking. */}
+            {(phase === "off" && !stopped && fresh) || listening || phase === "speaking" ? (
+              <span
+                aria-hidden
+                className={[
+                  "pointer-events-none absolute inset-0 rounded-full",
+                  listening
+                    ? "animate-ping bg-[#c4697a]/35"
+                    : phase === "speaking"
+                      ? "animate-pulse ring-8 ring-[color:var(--almanac-ink)]/15"
+                      : "animate-ping bg-[color:var(--almanac-ink)]/15",
+                ].join(" ")}
+              />
+            ) : null}
+            {phase === "speaking" ? (
+              <Volume2 size={iconSize} />
+            ) : phase === "thinking" ? (
+              <Loader2 className="animate-spin" size={iconSize} />
+            ) : stopped && !listening ? (
+              <Play className="translate-x-0.5" size={iconSize} />
+            ) : (
+              <Mic size={iconSize} />
+            )}
+          </button>
+          <p aria-live="polite" className="max-w-[16rem] text-center text-xs text-[color:var(--almanac-ink-soft)]">
+            {caption}
+          </p>
+        </div>
+
+        {onStop ? (
+          <button
+            className="inline-flex items-center gap-1.5 justify-self-end rounded-full border border-[color:var(--almanac-rule)] px-3 py-1.5 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
+            onClick={onStop}
+            type="button"
+          >
+            <Square size={11} />
+            Stop
+          </button>
+        ) : (
+          <span aria-hidden />
+        )}
+      </div>
+    </div>
   );
 }
