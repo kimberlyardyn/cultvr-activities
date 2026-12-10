@@ -1689,7 +1689,7 @@ export async function addAdminDocumentInstruction(formData: FormData) {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Bulk-reset actions — invoked from Settings → Danger zone. Each scopes to
+// Bulk-reset actions — invoked from Settings → Your data → Delete. Each scopes to
 // the calling user only (RLS would catch a slip, but the explicit `.eq`
 // makes intent unambiguous). Linked notes/goals stay (their FKs are
 // `on delete set null`); the linked rows just lose the reference.

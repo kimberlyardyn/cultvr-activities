@@ -112,7 +112,8 @@ export default function PrivacyPage() {
           <strong>Download your data:</strong> Settings, then Your data, then Download my data.
         </li>
         <li>
-          <strong>Delete your account:</strong> Settings, then Danger zone, then Delete my account.
+          <strong>Delete your account:</strong> Settings, then Your data, then Delete next to My
+          account.
         </li>
         <li>You can edit or delete individual activities, notes, goals, and sessions anytime.</li>
         <li>
