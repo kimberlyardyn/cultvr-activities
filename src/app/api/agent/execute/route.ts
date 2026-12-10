@@ -2,7 +2,10 @@ import { revalidatePath } from "next/cache";
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
-import { isAgentToolName, toolArgSchemas, type AgentToolName } from "@/lib/agent/tools";
+import { runAction } from "@/lib/agent/actions";
+import { emitEvent } from "@/lib/agent/events";
+import { appendMessages } from "@/lib/agent/threads";
+import { isAgentToolName } from "@/lib/agent/tools";
 import { indexWorkspaceForUser } from "@/lib/agent/workspace-index";
 import { hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
@@ -22,132 +25,11 @@ const requestSchema = z.object({
     )
     .min(1)
     .max(10),
+  // Conversation to record the result in (optional).
+  threadId: z.string().uuid().optional(),
 });
 
 type ExecuteResult = { id?: string; tool: string; ok: boolean; detail: string };
-type Supabase = Awaited<ReturnType<typeof createClient>>;
-
-/** Runs one approved, validated action. Throws on database errors. */
-async function runAction(
-  supabase: Supabase,
-  userId: string,
-  tool: AgentToolName,
-  args: Record<string, unknown>,
-): Promise<string> {
-  const data = toolArgSchemas[tool].parse(args) as Record<string, string | null | undefined>;
-
-  switch (tool) {
-    case "create_goal": {
-      const { error } = await supabase
-        .from("goals")
-        .insert({ title: data.title, target_date: data.target_date || null, user_id: userId });
-      if (error) throw new Error(error.message);
-      return `Goal created: ${data.title}`;
-    }
-    case "create_task": {
-      const { error } = await supabase
-        .from("tasks")
-        .insert({ title: data.title, due_date: data.due_date || null, user_id: userId });
-      if (error) throw new Error(error.message);
-      return `Task created: ${data.title}`;
-    }
-    case "update_activity": {
-      const updates: Record<string, string> = {};
-      if (data.impact) updates.impact = data.impact;
-      if (data.description) updates.description = data.description;
-      if (!Object.keys(updates).length) throw new Error("No changes provided.");
-      const { data: updated, error } = await supabase
-        .from("activities")
-        .update(updates)
-        .eq("id", data.activity_id as string)
-        .eq("user_id", userId)
-        .select("id");
-      if (error) throw new Error(error.message);
-      if (!updated?.length) throw new Error("That activity was not found.");
-      return `Activity updated: ${data.activity_name || "activity"}`;
-    }
-    case "add_college": {
-      const { error } = await supabase.from("college_list").insert({
-        name: data.name,
-        location: data.location || null,
-        fit_reason: data.fit_reason || null,
-        status: data.status || "Dream",
-        priority: "Medium",
-        source: "conversation",
-        last_mentioned_at: new Date().toISOString(),
-        user_id: userId,
-      });
-      if (error) throw new Error(error.message);
-      return `College added: ${data.name}`;
-    }
-    case "create_note": {
-      const category = (data.category || "Reflection").trim();
-      const { error } = await supabase.from("notes").insert({
-        title: data.title,
-        body: data.body,
-        category: category.length >= 2 ? category : "Reflection",
-        user_id: userId,
-      });
-      if (error) throw new Error(error.message);
-      return `Note saved: ${data.title}`;
-    }
-    case "create_activity": {
-      const a = toolArgSchemas.create_activity.parse(args);
-      const start = a.start_date || null;
-      const end = a.in_progress ? null : a.end_date || null;
-      // Also fill the legacy role/impact/years columns, like the Activities form.
-      const { error } = await supabase.from("activities").insert({
-        name: a.name,
-        category: a.category || null,
-        position: a.position || null,
-        role: a.position || null,
-        description: a.description || null,
-        impact: a.description || null,
-        grades: a.grades ?? [],
-        start_date: start,
-        end_date: end,
-        in_progress: Boolean(a.in_progress),
-        hours_per_week: a.hours_per_week ?? 0,
-        weeks_per_year: a.weeks_per_year ?? 0,
-        years: start && end ? `${start} – ${end}` : start,
-        user_id: userId,
-      });
-      if (error) throw new Error(error.message);
-      return `Activity added: ${a.name}`;
-    }
-    case "create_award": {
-      const a = toolArgSchemas.create_award.parse(args);
-      const { error } = await supabase.from("awards").insert({
-        name: a.name,
-        organization: a.organization || null,
-        level: a.level || null,
-        year: a.year || null,
-        scope: a.scope || null,
-        description: a.description || null,
-        user_id: userId,
-      });
-      if (error) throw new Error(error.message);
-      return `Award added: ${a.name}`;
-    }
-    case "update_profile": {
-      const a = toolArgSchemas.update_profile.parse(args);
-      const fields: Record<string, string> = {};
-      if (a.grade_level) fields.grade_level = a.grade_level;
-      if (a.graduation_year) fields.graduation_year = a.graduation_year;
-      if (a.school_name) fields.school_name = a.school_name;
-      if (a.location) fields.location = a.location;
-      if (a.interests) fields.interests = a.interests;
-      if (a.background) fields.background = a.background;
-      if (a.current_priority) fields.current_priority = a.current_priority;
-      if (!Object.keys(fields).length) throw new Error("No profile details provided.");
-      const { error } = await supabase
-        .from("student_admissions_profiles")
-        .upsert({ user_id: userId, ...fields, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
-      if (error) throw new Error(error.message);
-      return "Profile details saved";
-    }
-  }
-}
 
 export async function POST(request: Request) {
   if (!hasSupabaseEnv()) {
@@ -181,7 +63,7 @@ export async function POST(request: Request) {
     let ok = false;
     let detail: string;
     try {
-      detail = await runAction(supabase, user.id, action.tool, action.args);
+      detail = (await runAction(supabase, user.id, action.tool, action.args)).detail;
       ok = true;
     } catch (e) {
       detail =
@@ -193,23 +75,56 @@ export async function POST(request: Request) {
     }
 
     results.push({ id: action.id, tool: action.tool, ok, detail });
-    logRows.push({
+    const row = {
       user_id: user.id,
       tool: action.tool,
       args: action.args,
       reason: action.reason ?? null,
       status: ok ? "executed" : "failed",
       result: detail,
-    });
+    };
+    // A saved suggestion (proposal) becomes the log entry; otherwise add one.
+    let updated = false;
+    if (action.id) {
+      const { data } = await supabase
+        .from("agent_actions")
+        .update({ status: row.status, result: row.result, args: row.args })
+        .eq("user_id", user.id)
+        .eq("proposal_id", action.id)
+        .eq("status", "proposed")
+        .select("id");
+      updated = Boolean(data?.length);
+    }
+    if (!updated) logRows.push(row);
+    if (ok) await emitEvent(supabase, user.id, "action_executed", { tool: action.tool, summary: detail });
   }
 
   // Execution log. Best-effort: if the table isn't migrated yet, the actions
   // above still ran; the client keeps a local log instead.
-  let logged = false;
+  let logged = true;
   if (logRows.length) {
     const { error } = await supabase.from("agent_actions").insert(logRows);
     logged = !error;
     if (error) console.error("agent_actions insert failed:", error.message);
+  }
+
+  // Keep the saved conversation in step with what was approved.
+  const saved = results.filter((r) => r.ok);
+  if (parsed.data.threadId && saved.length) {
+    await appendMessages(supabase, user.id, parsed.data.threadId, [
+      {
+        role: "result",
+        text: saved.map((r) => r.detail).join("; "),
+        data: {
+          items: results.map((r, i) => ({
+            tool: r.tool,
+            args: parsed.data.actions[i]?.args ?? {},
+            ok: r.ok,
+            detail: r.detail,
+          })),
+        },
+      },
+    ]);
   }
 
   // Event-driven background job: the workspace changed, so refresh the RAG

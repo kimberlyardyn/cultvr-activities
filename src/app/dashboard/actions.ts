@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
+import { emitEvent } from "@/lib/agent/events";
 import { INSTRUCTION_CHAR_LIMIT } from "@/lib/agent/playbook-config";
 import { isAdminEmail } from "@/lib/env";
 import {
@@ -430,6 +431,7 @@ export async function createGuidedSessionArtifacts(formData: FormData) {
     }
   }
 
+  await emitEvent(supabase, user.id, "session_saved", { session_type: parsed.session_type });
   revalidatePath("/dashboard");
 }
 
@@ -584,6 +586,7 @@ export async function createActivity(formData: FormData) {
     );
   }
 
+  await emitEvent(supabase, user.id, "activity_added");
   revalidatePath("/dashboard");
 }
 
@@ -733,6 +736,7 @@ export async function createAwardFull(formData: FormData) {
     );
   }
 
+  await emitEvent(supabase, user.id, "award_added");
   revalidatePath("/dashboard");
 }
 
@@ -1143,6 +1147,7 @@ export async function toggleGoalStatus(formData: FormData) {
     .update({ status: nextStatus, updated_at: new Date().toISOString() })
     .eq("id", id)
     .eq("user_id", user.id);
+  if (nextStatus === "achieved") await emitEvent(supabase, user.id, "goal_achieved", { goal_id: id });
   revalidatePath("/dashboard");
 }
 
@@ -1239,6 +1244,7 @@ export async function createAward(formData: FormData) {
   });
 
   await supabase.from("awards").insert({ ...parsed, user_id: user.id });
+  await emitEvent(supabase, user.id, "award_added");
   revalidatePath("/dashboard");
 }
 
@@ -1318,11 +1324,12 @@ export async function deleteTask(formData: FormData) {
 }
 
 export async function toggleTask(formData: FormData) {
-  const { supabase } = await requireUser();
+  const { supabase, user } = await requireUser();
   const id = value(formData, "id");
   const status = value(formData, "status") === "done" ? "todo" : "done";
 
   await supabase.from("tasks").update({ status }).eq("id", id);
+  if (status === "done") await emitEvent(supabase, user.id, "task_completed", { task_id: id });
   revalidatePath("/dashboard");
 }
 

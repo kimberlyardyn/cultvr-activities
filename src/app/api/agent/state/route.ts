@@ -4,6 +4,7 @@ import { z } from "zod";
 import { refreshInsightsForUser } from "@/lib/agent/insights";
 import { hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { loadLatestThread } from "@/lib/agent/threads";
 
 // Insights older than this are recomputed on open, so the panel is useful even
 // before (or between) background-job runs.
@@ -58,14 +59,33 @@ export async function GET() {
     .select("id,tool,args,reason,status,result,created_at")
     .eq("user_id", user.id)
     .neq("tool", "web_search") // search usage is only kept for the daily limit
+    .neq("status", "proposed") // pending suggestions are returned separately
     .order("created_at", { ascending: false })
     .limit(10);
+
+  // Saved conversation and suggestions still waiting for approval, so they
+  // survive reloads and show up on any device.
+  const [thread, pending] = await Promise.all([
+    loadLatestThread(supabase, user.id),
+    supabase
+      .from("agent_actions")
+      .select("proposal_id,tool,args,reason,created_at")
+      .eq("user_id", user.id)
+      .eq("status", "proposed")
+      .gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: true })
+      .limit(20),
+  ]);
 
   return NextResponse.json({
     insights: insights.data ?? [],
     log: log.data ?? [],
     setupNeeded: Boolean(log.error),
     profileEmpty,
+    thread,
+    pendingProposals: (pending.data ?? [])
+      .filter((p) => p.proposal_id)
+      .map((p) => ({ id: p.proposal_id, tool: p.tool, args: p.args, reason: p.reason ?? undefined })),
   });
 }
 
@@ -73,6 +93,7 @@ const postSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dismiss_insight"), id: z.string().max(100) }),
   z.object({
     action: z.literal("log_dismissed"),
+    proposalId: z.string().max(200).optional(),
     tool: z.string().max(60),
     args: z.record(z.string(), z.unknown()),
     reason: z.string().max(400).optional(),
@@ -95,6 +116,18 @@ export async function POST(request: Request) {
       .eq("id", parsed.data.id)
       .eq("user_id", user.id);
     return NextResponse.json({ ok: !error });
+  }
+
+  // A saved suggestion is marked dismissed; otherwise log the dismissal.
+  if (parsed.data.proposalId) {
+    const { data } = await supabase
+      .from("agent_actions")
+      .update({ status: "dismissed", result: "Dismissed by student" })
+      .eq("user_id", user.id)
+      .eq("proposal_id", parsed.data.proposalId)
+      .eq("status", "proposed")
+      .select("id");
+    if (data?.length) return NextResponse.json({ ok: true });
   }
 
   const { error } = await supabase.from("agent_actions").insert({
