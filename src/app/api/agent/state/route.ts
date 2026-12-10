@@ -65,7 +65,10 @@ export async function GET() {
 
   // Saved conversation and suggestions still waiting for approval, so they
   // survive reloads and show up on any device.
-  const [thread, pending] = await Promise.all([
+  const dayAgo = new Date(Date.now() - 20 * 3_600_000).toISOString();
+  const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const soon = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const [thread, pending, plan, recentAuto, dueTasks, dueGoals] = await Promise.all([
     loadLatestThread(supabase, user.id),
     supabase
       .from("agent_actions")
@@ -75,6 +78,43 @@ export async function GET() {
       .gt("expires_at", new Date().toISOString())
       .order("created_at", { ascending: true })
       .limit(20),
+    // Today's plan from the daily planner (if made in the last 20 hours).
+    supabase
+      .from("agent_plans")
+      .select("summary,next_steps,created_at")
+      .eq("user_id", user.id)
+      .gte("created_at", dayAgo)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    // Things the agent added or did on its own this week (each can be undone).
+    supabase
+      .from("agent_actions")
+      .select("id,tool,result,status,created_at")
+      .eq("user_id", user.id)
+      .in("status", ["executed", "undone"])
+      .not("undo", "is", null)
+      .neq("tool", "remember")
+      .gte("created_at", weekAgo)
+      .order("created_at", { ascending: false })
+      .limit(8),
+    supabase
+      .from("tasks")
+      .select("id,title,due_date")
+      .eq("user_id", user.id)
+      .neq("status", "done")
+      .not("due_date", "is", null)
+      .lte("due_date", soon)
+      .order("due_date", { ascending: true })
+      .limit(6),
+    supabase
+      .from("goals")
+      .select("id,title,target_date,status")
+      .eq("user_id", user.id)
+      .not("target_date", "is", null)
+      .lte("target_date", soon)
+      .order("target_date", { ascending: true })
+      .limit(4),
   ]);
 
   return NextResponse.json({
@@ -83,6 +123,20 @@ export async function GET() {
     setupNeeded: Boolean(log.error),
     profileEmpty,
     thread,
+    plan: plan.data ?? null,
+    recentAuto: (recentAuto.data ?? []).map((a) => ({
+      id: a.id,
+      tool: a.tool,
+      detail: a.result ?? a.tool,
+      undone: a.status === "undone",
+      created_at: a.created_at,
+    })),
+    comingUp: [
+      ...(dueTasks.data ?? []).map((t) => ({ kind: "task", id: t.id, title: t.title, date: t.due_date })),
+      ...(dueGoals.data ?? [])
+        .filter((g) => g.status !== "achieved" && g.status !== "completed")
+        .map((g) => ({ kind: "goal", id: g.id, title: g.title, date: g.target_date })),
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date))),
     pendingProposals: (pending.data ?? [])
       .filter((p) => p.proposal_id)
       .map((p) => ({ id: p.proposal_id, tool: p.tool, args: p.args, reason: p.reason ?? undefined })),

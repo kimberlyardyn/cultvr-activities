@@ -8,7 +8,9 @@ export type AgentEventKind =
   | "activity_added"
   | "award_added"
   | "session_saved"
-  | "profile_updated";
+  | "profile_updated"
+  | "conversation_digested"
+  | "plan_created";
 
 /** Record an event (best-effort: never blocks or fails the user's action). */
 export async function emitEvent(
