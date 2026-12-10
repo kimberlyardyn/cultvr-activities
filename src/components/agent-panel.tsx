@@ -88,7 +88,7 @@ const INPUT_MODE_KEY = "cultvr-agent-input-mode";
 // Profile-setup welcome for students whose profile is still blank.
 const SETUP_SKIPPED_KEY = "cultvr-profile-setup-skipped";
 const SETUP_OPENER =
-  "Let's build your profile together! I'll start by getting to know you a little, and then we'll go through your activities and goals. First, what grade are you in?";
+  "Let's build your profile together! I'll start with a few quick basics, and then you can tell me about whatever you'd like. First, what grade are you in?";
 
 // Said out loud the moment the student taps Talk, so the agent speaks first.
 const GREETINGS = [
