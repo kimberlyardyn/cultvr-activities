@@ -45,9 +45,7 @@ export function ProfileNotesBoard({
           <span className="text-xs font-semibold text-[color:var(--almanac-ink)]">Your profile so far</span>
           <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--almanac-ink-soft)]">
             {latest ? (
-              <span className="notes-pop rounded-full bg-[color:var(--almanac-paper-deep)] px-2 py-0.5 text-[color:var(--almanac-ink)]">
-                + {latest}
-              </span>
+              <span className="notes-pop text-[color:var(--almanac-ink)]">New: {latest}</span>
             ) : total ? (
               `${total} note${total === 1 ? "" : "s"}`
             ) : (
@@ -61,7 +59,7 @@ export function ProfileNotesBoard({
           />
         </button>
         {open ? (
-          <div className="max-h-[40vh] overflow-y-auto border-t border-[color:var(--almanac-rule)] p-2.5">
+          <div className="max-h-[40vh] overflow-y-auto border-t border-[color:var(--almanac-rule)] p-3">
             <Sections fresh={fresh} notes={notes} />
             <BoardFooter />
           </div>
@@ -79,7 +77,7 @@ export function ProfileNotesBoard({
         </p>
         {updating ? <Loader2 className="animate-spin text-[color:var(--almanac-ink-soft)]" size={13} /> : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
         <Sections fresh={fresh} notes={notes} />
         <BoardFooter />
       </div>
@@ -97,44 +95,35 @@ function BoardFooter() {
 }
 
 function Sections({ notes, fresh }: { notes: ProfileNotes; fresh: Set<string> }) {
+  // Plain bullet lists under small headings; two columns when there's room.
   return (
-    <div className="grid gap-2">
-      {PROFILE_NOTE_SECTIONS.map(({ key, label, hint }) => {
-        const items = notes[key];
-        return (
-          <section
-            className={`rounded-xl px-3 py-2.5 transition ${
-              items.length ? "bg-[color:var(--almanac-paper-deep)]" : "border border-dashed border-[color:var(--almanac-rule)]"
-            }`}
-            key={key}
-          >
-            <h4 className="text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-[color:var(--almanac-ink-soft)]">
-              {label}
-            </h4>
-            {items.length ? (
-              <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                {items.map((text) => {
-                  const isFresh = fresh.has(profileNoteId(key, text));
-                  return (
+    <div className="@container">
+      <div className="grid gap-x-5 gap-y-3.5 px-1 @md:grid-cols-2">
+        {PROFILE_NOTE_SECTIONS.map(({ key, label, hint }) => {
+          const items = notes[key];
+          return (
+            <section key={key}>
+              <h4 className="text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-[color:var(--almanac-ink-soft)]">
+                {label}
+              </h4>
+              {items.length ? (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[0.8rem] leading-5 text-[color:var(--almanac-ink)] marker:text-[color:var(--almanac-ink-soft)]">
+                  {items.map((text) => (
                     <li
-                      className={`rounded-lg border px-2 py-1 text-xs leading-4 text-[color:var(--almanac-ink)] ${
-                        isFresh
-                          ? "notes-pop border-[color:var(--almanac-ink)] bg-[color:var(--almanac-paper)] font-medium"
-                          : "border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper)]"
-                      }`}
+                      className={fresh.has(profileNoteId(key, text)) ? "notes-pop font-medium" : undefined}
                       key={text}
                     >
                       {text}
                     </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="mt-1 text-xs text-[color:var(--almanac-ink-soft)] opacity-70">{hint}</p>
-            )}
-          </section>
-        );
-      })}
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-[color:var(--almanac-ink-soft)] opacity-70">{hint}</p>
+              )}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }
