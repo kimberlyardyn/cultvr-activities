@@ -5,7 +5,7 @@ import { z } from "zod";
 import {
   ADAPTIVE_COACHING_RULES,
   LANGUAGE_RULES,
-  EMPTY_PROFILE_HINT,
+  NO_ACTIVITIES_HINT,
   PROFILE_SETUP_INSTRUCTIONS,
   WRAP_UP_INSTRUCTIONS,
   sessionModeInstructions,
@@ -258,7 +258,7 @@ export async function POST(request: Request) {
   let editableIndex = "";
   let tasksIndex = "";
   let goalsIndex = "";
-  let profileEmpty = false;
+  let noActivities = false;
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
   let isAdmin = false;
@@ -280,7 +280,7 @@ export async function POST(request: Request) {
     const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext) || context;
     adminInstructions = studentContext.adminInstructions;
-    profileEmpty = !studentContext.activities.length && !studentContext.awards.length;
+    noActivities = !studentContext.activities.length;
     tasksIndex = studentContext.tasks
       .filter((t) => t.status !== "done")
       .slice(0, 15)
@@ -430,8 +430,8 @@ export async function POST(request: Request) {
           (parsed.data.wrapUp ? WRAP_UP_INSTRUCTIONS : "") +
           (parsed.data.onboarding
             ? PROFILE_SETUP_INSTRUCTIONS
-            : profileEmpty && !parsed.data.session
-              ? EMPTY_PROFILE_HINT
+            : noActivities && !parsed.data.session
+              ? NO_ACTIVITIES_HINT
               : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
           searchNote +
