@@ -19,7 +19,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type VoicePhase = "off" | "listening" | "hearing" | "thinking" | "speaking";
 
-const SPEECH_RMS = 0.025; // volume above which we treat input as speech
+const SPEECH_RMS = 0.025; // minimum volume we ever treat as speech
+// Background sound (music, a fan, a TV): each turn first measures the room for
+// a moment, and speech must be clearly louder than that.
+const CALIBRATE_MS = 300;
+const NOISE_MULTIPLIER = 2.5;
+// A turn only counts once there's this much speech in it, so clicks, a cough,
+// or a burst of music aren't sent to transcription.
+const MIN_VOICED_MS = 250;
 const END_OF_TURN_MS = 1300; // silence after speech that ends the turn
 const NO_SPEECH_MS = 9000; // give up on a turn if nothing is said
 const MAX_TURN_MS = 60_000; // hard cap per turn
@@ -227,6 +234,7 @@ export function useVoiceConversation({
     // ordinary bursty speech counts, but a single cough or click doesn't.
     let loudMs = 0;
     let baseline = 0.004;
+    const grace: number[] = [];
     const tick = (now: number) => {
       if (!current() || analyserRef.current !== analyser) {
         bargeRafRef.current = null;
@@ -239,16 +247,29 @@ export function useVoiceConversation({
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
+      // During the first moment, measure the room plus the agent's own voice
+      // leaking back (music, TV, speakers) so steady background sound can't
+      // count as the student talking.
+      if (now - startedAt <= BARGE_IN_GRACE_MS) {
+        grace.push(rms);
+        bargeRafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      if (grace.length) {
+        const sorted = [...grace].sort((a, b) => a - b);
+        baseline = Math.max(baseline, sorted[Math.floor(sorted.length / 2)] ?? 0);
+        grace.length = 0;
+      }
       const threshold = Math.max(BARGE_IN_FLOOR, baseline * BARGE_IN_RATIO);
       const loud = rms > threshold;
       // Learn the leak level from quieter frames only, so the student's own
       // voice doesn't raise the bar while they're talking over the agent.
       if (!loud) baseline = baseline * 0.97 + rms * 0.03;
-      if (now - startedAt > BARGE_IN_GRACE_MS) {
+      {
         loudMs = loud ? loudMs + dt : Math.max(0, loudMs - dt * 0.4);
         if (loudMs >= BARGE_IN_MS) {
           bargeRafRef.current = null;
-          interrupt(true);
+          interrupt(true, baseline);
           return;
         }
       }
@@ -287,7 +308,7 @@ export function useVoiceConversation({
   }
 
   /** `alreadyTalking`: the student is mid-sentence (they interrupted). */
-  function listen(alreadyTalking = false) {
+  function listen(alreadyTalking = false, noiseLevel = 0) {
     const stream = streamRef.current;
     const analyser = analyserRef.current;
     if (!activeRef.current || !stream || !analyser) return;
@@ -319,6 +340,13 @@ export function useVoiceConversation({
     // Timestamps come from requestAnimationFrame's own clock.
     let startedAt = 0;
     let lastVoiceAt = 0;
+    let lastAt = 0;
+    let voicedMs = alreadyTalking ? MIN_VOICED_MS : 0;
+    // Room noise: measured for a moment at the start (unless the student is
+    // already mid-sentence), then slowly tracked from the quiet moments.
+    let noiseFloor = noiseLevel;
+    let calibrating = !alreadyTalking;
+    const calibration: number[] = [];
 
     const tick = (now: number) => {
       if (recorderRef.current !== recorder || recorder.state !== "recording") return;
@@ -326,15 +354,33 @@ export function useVoiceConversation({
         startedAt = now;
         lastVoiceAt = now;
       }
+      const dt = lastAt ? Math.min(now - lastAt, 100) : 0;
+      lastAt = now;
       analyser.getFloatTimeDomainData(samples);
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
-      if (rms > SPEECH_RMS) {
-        lastVoiceAt = now;
-        if (!heard) {
-          heard = true;
-          setPhase("hearing");
+
+      if (calibrating) {
+        calibration.push(rms);
+        if (now - startedAt >= CALIBRATE_MS) {
+          calibrating = false;
+          const sorted = [...calibration].sort((a, b) => a - b);
+          const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
+          // A very loud start is the student talking right away, not the room.
+          noiseFloor = median > 0.15 ? 0 : median;
+        }
+      } else {
+        const threshold = Math.max(SPEECH_RMS, noiseFloor * NOISE_MULTIPLIER);
+        if (rms > threshold) {
+          voicedMs += dt;
+          lastVoiceAt = now;
+          if (!heard && voicedMs >= MIN_VOICED_MS) {
+            heard = true;
+            setPhase("hearing");
+          }
+        } else {
+          noiseFloor = noiseFloor * 0.98 + rms * 0.02;
         }
       }
       const turnOver = heard ? now - lastVoiceAt > END_OF_TURN_MS : now - startedAt > NO_SPEECH_MS;
@@ -381,7 +427,7 @@ export function useVoiceConversation({
   }
 
   /** Stop the agent mid-reply and hand the turn back to the student. */
-  function interrupt(byVoice = false) {
+  function interrupt(byVoice = false, noiseLevel = 0) {
     speakTokenRef.current += 1; // drop the rest of this reply
     if (bargeRafRef.current) cancelAnimationFrame(bargeRafRef.current);
     bargeRafRef.current = null;
@@ -395,7 +441,7 @@ export function useVoiceConversation({
       }
     }
     sourcesRef.current = [];
-    if (activeRef.current) listen(byVoice);
+    if (activeRef.current) listen(byVoice, noiseLevel);
   }
 
   /** End the student's turn now instead of waiting for silence. */

@@ -74,6 +74,34 @@ function voiceOpener(hasConversation: boolean, pending: number) {
   return GREETINGS[Math.floor(Math.random() * GREETINGS.length)];
 }
 
+/** Main writing system of a text: "latin", or another script's name. */
+function scriptOf(text: string) {
+  for (const [name, re] of [
+    ["thai", /\p{Script=Thai}/u],
+    ["han", /\p{Script=Han}/u],
+    ["kana", /[\p{Script=Hiragana}\p{Script=Katakana}]/u],
+    ["hangul", /\p{Script=Hangul}/u],
+    ["cyrillic", /\p{Script=Cyrillic}/u],
+    ["arabic", /\p{Script=Arabic}/u],
+    ["hebrew", /\p{Script=Hebrew}/u],
+    ["devanagari", /\p{Script=Devanagari}/u],
+    ["greek", /\p{Script=Greek}/u],
+  ] as const) {
+    if (re.test(text)) return name;
+  }
+  return "latin";
+}
+
+/** A few words in a script the student hasn't used before: likely noise. */
+function isStrayTranscript(text: string, history: ChatMessage[]) {
+  const script = scriptOf(text);
+  if (script === "latin") return false;
+  const trimmed = text.trim();
+  const short = trimmed.split(/\s+/).length <= 4 && trimmed.length <= 30;
+  if (!short) return false;
+  return !history.some((m) => m.role === "user" && scriptOf(m.text) === script);
+}
+
 function SetupOption({
   title,
   detail,
@@ -418,7 +446,10 @@ export function AgentPanel({
   // Paused: the mic is off but the conversation is kept, ready to resume.
   const [paused, setPaused] = useState(false);
   const voice = useVoiceConversation({
-    onUtterance: (text) => send(text, { voice: true }),
+    // A short phrase in a script the student hasn't used is almost always
+    // background noise or music mis-transcribed; ignore it and keep listening.
+    onUtterance: (text) =>
+      isStrayTranscript(text, messages) ? Promise.resolve(null) : send(text, { voice: true }),
     onAutoPause: () => setPaused(true),
   });
   const voiceStop = voice.stop;

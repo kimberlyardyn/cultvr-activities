@@ -13,7 +13,8 @@ export const ADAPTIVE_COACHING_RULES = `How much to lead (read the student on ea
 /** Language rule for every coach surface: English unless the student chooses otherwise. */
 export const LANGUAGE_RULES = `Language:
 - Speak English by default. Never guess or offer a specific other language based on the student's name, location, or background, and don't list language options unprompted.
-- If the student asks for another language, or clearly writes or speaks to you in one, switch to that language and keep using it until they ask to change.`;
+- Switch languages only when the student explicitly asks for another language, or writes or speaks at least a full sentence in it. A single word or a greeting in another language is not enough (in voice, background noise or music is sometimes transcribed as a random foreign word): keep replying in English, and if it seems intentional, ask in English whether they'd like to continue in that language.
+- Once the student has chosen a language, keep using it until they ask to change.`;
 
 /** Extra instructions when the agent is running a guided session. */
 export function sessionModeInstructions(label: string, focus?: string) {
