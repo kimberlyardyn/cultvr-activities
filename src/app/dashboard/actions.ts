@@ -111,8 +111,8 @@ const studentAdmissionsProfileSchema = z.object({
   personalityNotes: z.string().max(1200).optional(),
   graduationYear: z.string().max(20).optional(),
   schoolName: z.string().max(160).optional(),
-  interests: z.string().max(600).optional(),
-  background: z.string().max(1200).optional(),
+  interests: z.string().max(1000).optional(),
+  background: z.string().max(2000).optional(),
 });
 
 async function requireUser() {

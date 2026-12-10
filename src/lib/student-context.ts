@@ -28,7 +28,7 @@ type QueryBuilder<T> = {
   maybeSingle?: () => Promise<{ data: T | null; error: { message: string } | null }>;
 };
 
-const MAX_CONTEXT_TEXT = 3600;
+const MAX_CONTEXT_TEXT = 4800;
 
 export async function buildStudentSessionContext(
   supabase: SupabaseLike,
@@ -231,8 +231,10 @@ export function formatStudentContextForPrompt(context: StudentSessionContext) {
         profile.grade_level ? `Grade/year: ${profile.grade_level}` : "",
         profile.graduation_year ? `Graduating: ${profile.graduation_year}` : "",
         profile.school_name ? `School: ${profile.school_name}` : "",
-        profile.interests ? `Interests: ${profile.interests}` : "",
-        profile.background ? `Background they shared: ${profile.background}` : "",
+        // Shortened here so long entries can't crowd activities, colleges and
+        // tasks out of the summary (the full text stays in the profile).
+        profile.interests ? `Interests: ${compactText(profile.interests, 500)}` : "",
+        profile.background ? `Background they shared: ${compactText(profile.background, 800)}` : "",
         profile.current_priority
           ? `Current priority: ${currentPriorityLabel(profile.current_priority)}`
           : "",

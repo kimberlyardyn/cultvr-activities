@@ -812,24 +812,28 @@ function PrefsPopup({
           />
           <SettingsInput
             label="Location"
+            maxLength={120}
             onChange={setLocation}
             placeholder="City, State / Country"
             value={location}
           />
           <SettingsInput
             label="Grade/year"
+            maxLength={60}
             onChange={setGradeLevel}
             placeholder="11th grade"
             value={gradeLevel}
           />
           <SettingsInput
             label="Graduation year"
+            maxLength={20}
             onChange={setGraduationYear}
             placeholder="2028"
             value={graduationYear}
           />
           <SettingsInput
             label="School"
+            maxLength={160}
             onChange={setSchoolName}
             placeholder="Lincoln High School (public, IB program)"
             value={schoolName}
@@ -843,12 +847,14 @@ function PrefsPopup({
           />
           <SettingsTextArea
             label="Interests, talents & favorite classes"
+            maxLength={1000}
             onChange={setInterests}
             placeholder="Robotics, drawing, biology, debate"
             value={interests}
           />
           <SettingsTextArea
             label="Background (optional)"
+            maxLength={2000}
             onChange={setBackground}
             placeholder="Anything about your background or situation you'd like your coach to keep in mind, e.g. first in my family to go to college."
             value={background}
@@ -877,6 +883,7 @@ function PrefsPopup({
           </div>
           <SettingsTextArea
             label="How should Cultvr adapt?"
+            maxLength={1200}
             onChange={setPersonalityNotes}
             placeholder="I like specific examples and shorter questions."
             value={personalityNotes}
@@ -1156,12 +1163,14 @@ function SettingsInput({
   placeholder,
   type = "text",
   value,
+  maxLength,
 }: {
   label: string;
   onChange: (value: string) => void;
   placeholder: string;
   type?: "text" | "date";
   value: string;
+  maxLength?: number;
 }) {
   return (
     <label className="grid gap-1.5">
@@ -1170,6 +1179,7 @@ function SettingsInput({
       </span>
       <input
         className="h-9 rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] px-3 text-[0.82rem] text-[color:var(--almanac-ink)] outline-none placeholder:text-[color:var(--almanac-ink-soft)] focus:border-[color:var(--almanac-olive)]"
+        maxLength={maxLength}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
         type={type}
@@ -1218,18 +1228,26 @@ function SettingsTextArea({
   onChange,
   placeholder,
   value,
+  maxLength,
 }: {
   label: string;
   onChange: (value: string) => void;
   placeholder: string;
   value: string;
+  maxLength?: number;
 }) {
   return (
     <label className="grid gap-1.5">
-      <span className="text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)]">
+      <span className="flex items-baseline justify-between gap-2 text-[0.72rem] font-medium text-[color:var(--almanac-ink-soft)]">
         {label}
+        {maxLength ? (
+          <span className="text-[0.62rem] font-normal tabular-nums opacity-70">
+            {value.length.toLocaleString()}/{maxLength.toLocaleString()}
+          </span>
+        ) : null}
       </span>
       <textarea
+        maxLength={maxLength}
         className="min-h-20 resize-y rounded-lg border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] px-3 py-2 text-[0.82rem] leading-5 text-[color:var(--almanac-ink)] outline-none placeholder:text-[color:var(--almanac-ink-soft)] focus:border-[color:var(--almanac-olive)]"
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
