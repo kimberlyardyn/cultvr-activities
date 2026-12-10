@@ -9,6 +9,7 @@ import {
 } from "@/lib/student-context";
 import { ADAPTIVE_COACHING_RULES, LANGUAGE_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
 import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
+import { COACH_REALTIME_STYLE, COACH_REALTIME_VOICE } from "@/lib/agent/voice";
 import { createClient } from "@/lib/supabase/server";
 import type { PersonalizedSessionPlan } from "@/lib/types";
 import { rateLimit } from "@/lib/rate-limit";
@@ -100,10 +101,10 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
           model: env.openaiRealtimeModel,
           audio: {
             output: {
-              voice: "alloy",
+              voice: COACH_REALTIME_VOICE,
             },
           },
-          instructions,
+          instructions: `${instructions}\n\n${COACH_REALTIME_STYLE}`,
         },
       }),
     },

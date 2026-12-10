@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
+import { COACH_VOICE, COACH_VOICE_STYLE, ttsSupportsStyle } from "@/lib/agent/voice";
 import { getOpenAI } from "@/lib/openai";
 import { createClient } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rate-limit";
@@ -51,10 +52,11 @@ export async function POST(request: Request) {
   try {
     const speech = await getOpenAI().audio.speech.create({
       model: env.openaiTtsModel,
-      voice: env.openaiTtsVoice,
+      voice: COACH_VOICE,
       input,
-      instructions:
-        "Speak warmly and naturally, like a supportive college coach talking with a high school student. Conversational pace, not rushed.",
+      // Same detailed description every time, so the voice doesn't drift
+      // between replies (older tts-1 models don't take one and are steady anyway).
+      ...(ttsSupportsStyle(env.openaiTtsModel) ? { instructions: COACH_VOICE_STYLE } : {}),
       // Raw 24 kHz 16-bit mono PCM, streamed through as OpenAI generates it,
       // so the client can start playing within a fraction of a second instead
       // of waiting for the whole file.

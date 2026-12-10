@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rate-limit";
+import { COACH_REALTIME_VOICE } from "@/lib/agent/voice";
 
 /**
  * Mints an ephemeral OpenAI Realtime token specifically for the activity-entry
@@ -43,7 +44,7 @@ export async function POST() {
         session: {
           type: "realtime",
           model: env.openaiRealtimeModel,
-          audio: { output: { voice: "alloy" } },
+          audio: { output: { voice: COACH_REALTIME_VOICE } },
           instructions:
             "You are Cultvr's activity intake coach. Help a high school student quickly capture details about one extracurricular activity for college applications.",
         },
