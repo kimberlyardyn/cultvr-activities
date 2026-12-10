@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Compass,
   Leaf,
+  LifeBuoy,
   LogOut,
   Moon,
   NotebookPen,
@@ -29,7 +30,7 @@ import {
   updateStudentAdmissionsProfile,
 } from "@/app/dashboard/actions";
 import { AdminInstructionsSection } from "@/components/admin-instructions-section";
-import { ContactAdminSection } from "@/components/contact-admin-section";
+import { HelpDialog } from "@/components/contact-admin-section";
 import { ResumeProfileSection } from "@/components/resume-profile-section";
 import { ActionPlan } from "@/components/action-plan";
 import { toast } from "@/components/toast";
@@ -157,6 +158,7 @@ export function AlmanacWorkspace({
       : "agent",
   );
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [navLayout, setNavLayoutState] = useState<"left" | "top">(
     profile?.nav_layout === "top" ? "top" : "left",
   );
@@ -395,6 +397,18 @@ export function AlmanacWorkspace({
             </nav>
 
             <div className="mt-auto grid gap-2">
+              <button
+                className={[
+                  "flex w-full items-center rounded-lg py-2 text-sm font-medium text-[color:var(--almanac-ink-soft)] hover:bg-black/[0.035] hover:text-[color:var(--almanac-ink)]",
+                  navCollapsed ? "justify-center px-2" : "gap-3 px-4 text-left",
+                ].join(" ")}
+                onClick={() => setHelpOpen(true)}
+                title="Help & feedback"
+                type="button"
+              >
+                <LifeBuoy size={16} />
+                {navCollapsed ? null : "Help & feedback"}
+              </button>
               <div className="relative">
                 <button
                   className={[
@@ -451,6 +465,7 @@ export function AlmanacWorkspace({
             setStudentProfile={setStudentProfile}
             studentProfile={admissionsProfile}
             setPrefsOpen={setPrefsOpen}
+            onHelp={() => setHelpOpen(true)}
             setTopNavCollapsed={setTopNavCollapsed}
             setTab={setTab}
             tab={tab}
@@ -472,6 +487,7 @@ export function AlmanacWorkspace({
             setStudentProfile={setStudentProfile}
             studentProfile={admissionsProfile}
             setPrefsOpen={setPrefsOpen}
+            onHelp={() => setHelpOpen(true)}
             setTab={setTab}
             tab={tab}
           />
@@ -523,6 +539,7 @@ export function AlmanacWorkspace({
       {prefsOpen ? (
         <div className="fixed inset-0 z-40" onClick={() => setPrefsOpen(false)} />
       ) : null}
+      <HelpDialog onClose={() => setHelpOpen(false)} open={helpOpen} />
     </main>
   );
 }
@@ -906,9 +923,6 @@ function PrefsPopup({
       {/* Resume header — personal details for exported resumes */}
       <ResumeProfileSection />
 
-      {/* Contact the admin with questions / feedback / bug reports */}
-      <ContactAdminSection />
-
       {/* AI instructions — renders only for the administrator account */}
       <AdminInstructionsSection />
 
@@ -1208,11 +1222,13 @@ function TopBar({
   setAppearance,
   fontFamily,
   setFontFamily,
+  onHelp,
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
   navLayout: "left" | "top";
   prefsOpen: boolean;
+  onHelp: () => void;
   setPrefsOpen: (fn: (v: boolean) => boolean) => void;
   setNavLayout: (v: "left" | "top") => void | Promise<void>;
   setStudentProfile: (
@@ -1274,6 +1290,9 @@ function TopBar({
             onClick={() => setTopNavCollapsed(!topNavCollapsed)}
           >
             {topNavCollapsed ? <PanelTopOpen size={16} /> : <PanelTopClose size={16} />}
+          </NavIconBtn>
+          <NavIconBtn label="Help & feedback" onClick={onHelp}>
+            <LifeBuoy size={16} />
           </NavIconBtn>
           <div className="relative">
             <NavIconBtn
@@ -1562,6 +1581,7 @@ function MobileBar({
   setAppearance,
   fontFamily,
   setFontFamily,
+  onHelp,
 }: {
   customName: string;
   navLayout: "left" | "top";
@@ -1571,6 +1591,7 @@ function MobileBar({
   setStudentProfile: (
     value: Parameters<typeof updateStudentAdmissionsProfile>[0],
   ) => void | Promise<void>;
+  onHelp: () => void;
   setPrefsOpen: (fn: (v: boolean) => boolean) => void;
   setTab: (tab: Tab) => void;
   studentProfile: StudentAdmissionsProfile | null;
@@ -1585,6 +1606,14 @@ function MobileBar({
       <div className="flex items-center justify-between gap-4">
         <Brand />
         <div className="flex items-center gap-2">
+          <button
+            aria-label="Help & feedback"
+            className="flex size-10 items-center justify-center rounded-full border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] text-[color:var(--almanac-ink)]"
+            onClick={onHelp}
+            type="button"
+          >
+            <LifeBuoy size={18} />
+          </button>
           <div className="relative">
             <button
               aria-label="Settings"
