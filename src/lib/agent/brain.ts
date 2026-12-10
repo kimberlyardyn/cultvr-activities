@@ -81,6 +81,10 @@ type PlanOutput = Plan & {
   proposals: Array<{ tool: "create_task" | "create_goal"; title: string; due_date: string | null; reason: string }>;
 };
 
+/** Added to the planner when the student has no activities saved. */
+const NO_ACTIVITIES_PLAN_RULE = `
+- This student has NO activities saved yet. Unless something urgent is due, include one next step about it (usually first or second): kind "chat", a title like "Start your activities list", a why that briefly says activities are a big part of their growth and one of the main ways colleges get to know them, and the prompt "I don't have any activities saved yet. Can you help me get started?" Keep it low-pressure; the student chooses how and when. Don't also propose a task or goal for it.`;
+
 function validDate(value: string | null) {
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
@@ -129,6 +133,8 @@ export async function runBrain(supabase: SupabaseClient, userId: string): Promis
 - Use the milestone calendar only where it fits their grade and situation; phrase dates as "typically".
 - proposals: at most 2, never duplicating their plan or pending suggestions.
 - Warm, encouraging, plain language. Never invent facts about the student.${
+          context.activities.length ? "" : NO_ACTIVITIES_PLAN_RULE
+        }${
           context.adminInstructions ? `\n\nProgram guidance to follow:\n${context.adminInstructions.slice(0, 6000)}` : ""
         }`,
       },
