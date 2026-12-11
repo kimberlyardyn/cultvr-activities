@@ -26,6 +26,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import {
+  emptyProfileNotes,
+  newProfileNoteIds,
+  sanitizeProfileNotes,
+  type ProfileNotes,
+} from "@/lib/agent/profile-notes";
+import {
   isAgentToolName,
   summarizeAction,
   TOOL_META,
@@ -34,6 +40,7 @@ import {
 import { toggleTask } from "@/app/dashboard/actions";
 import { ResumeImportModal } from "@/components/activities-tab";
 import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
+import { ProfileNotesBoard } from "@/components/profile-notes-board";
 import { useVoiceConversation, type VoicePhase } from "@/components/use-voice-conversation";
 
 type SavedItem = { tool: string; args: Record<string, unknown>; ok: boolean; detail: string };
@@ -88,7 +95,7 @@ const INPUT_MODE_KEY = "cultvr-agent-input-mode";
 // Profile-setup welcome for students whose profile is still blank.
 const SETUP_SKIPPED_KEY = "cultvr-profile-setup-skipped";
 const SETUP_OPENER =
-  "Let's build your profile together! I'll start by getting to know you a little, and then we'll go through your activities and goals. First, what grade are you in?";
+  "Let's build your profile together! I'll start with a few quick basics, and then you can tell me about whatever you'd like. First, what grade are you in?";
 
 // Said out loud the moment the student taps Talk, so the agent speaks first.
 const GREETINGS = [
@@ -319,6 +326,14 @@ export function AgentPanel({
   const [importOpen, setImportOpen] = useState(false);
   const [lastWrapUpAt, setLastWrapUpAt] = useState(0);
 
+  // Live profile notes shown beside the chat during profile setup.
+  const [notes, setNotes] = useState<ProfileNotes>(emptyProfileNotes);
+  const [freshNotes, setFreshNotes] = useState<Set<string>>(() => new Set());
+  const [notesUpdating, setNotesUpdating] = useState(false);
+  const notesRef = useRef<ProfileNotes>(notes);
+  const notesRequestRef = useRef(0);
+  const freshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // The saved conversation this chat continues, and whether it's been loaded.
   const threadIdRef = useRef<string | null>(null);
   const hydratedRef = useRef(false);
@@ -426,6 +441,52 @@ export function AgentPanel({
     proposalsRef.current = proposals;
   });
 
+  /** Update the live notes from the conversation (runs alongside the reply). */
+  const updateNotes = useCallback(
+    async (turns: ChatMessage[]) => {
+      if (preview) return;
+      const request = ++notesRequestRef.current;
+      setNotesUpdating(true);
+      try {
+        const res = await fetch("/api/agent/notes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: turns
+              .filter((m) => m.role !== "result" && m.text.trim())
+              .slice(-16)
+              .map((m) => ({ role: m.role === "agent" ? "assistant" : "user", content: m.text })),
+            notes: notesRef.current,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        // A newer turn (or a new conversation) has taken over: drop this one.
+        if (request !== notesRequestRef.current || !res.ok || !data?.notes) return;
+        const next = sanitizeProfileNotes(data.notes);
+        const added = newProfileNoteIds(notesRef.current, next);
+        notesRef.current = next;
+        setNotes(next);
+        if (added.length) {
+          setFreshNotes(new Set(added));
+          if (freshTimerRef.current) clearTimeout(freshTimerRef.current);
+          freshTimerRef.current = setTimeout(() => setFreshNotes(new Set()), 4000);
+        }
+      } catch {
+        // The notes are a visual extra; the conversation carries on without them.
+      } finally {
+        if (request === notesRequestRef.current) setNotesUpdating(false);
+      }
+    },
+    [preview],
+  );
+
+  useEffect(
+    () => () => {
+      if (freshTimerRef.current) clearTimeout(freshTimerRef.current);
+    },
+    [],
+  );
+
   const send = useCallback(
     async (text: string, opts?: { voice?: boolean; wrapUp?: boolean }): Promise<string | null> => {
       const trimmed = text.trim();
@@ -438,6 +499,7 @@ export function AgentPanel({
       setMessages(nextMessages);
       setInput("");
       setThinking(true);
+      if (onboarding && !opts?.wrapUp) void updateNotes(nextMessages);
       try {
         const res = await fetch("/api/agent", {
           method: "POST",
@@ -530,7 +592,7 @@ export function AgentPanel({
         setThinking(false);
       }
     },
-    [messages, thinking, preview, onboarding],
+    [messages, thinking, preview, onboarding, updateNotes],
   );
 
   // Paused: the mic is off but the conversation is kept, ready to resume.
@@ -826,6 +888,11 @@ export function AgentPanel({
     setMessages([]);
     setLastWrapUpAt(0);
     setOnboarding(false);
+    notesRequestRef.current += 1;
+    notesRef.current = emptyProfileNotes();
+    setNotes(notesRef.current);
+    setFreshNotes(new Set());
+    setNotesUpdating(false);
     threadIdRef.current = null;
     activePlaybooksRef.current = [];
     digestedCountRef.current = 0;
@@ -846,6 +913,8 @@ export function AgentPanel({
 
   const fresh = messages.length === 0 && proposals.length === 0;
   const showSetup = fresh && profileEmpty && !setupSkipped && !onboarding;
+  // The live notes board appears once profile setup by conversation starts.
+  const showNotes = onboarding;
 
   // Conversation progress since the last wrap-up, for "save progress".
   const userTurnsSinceWrapUp = messages
@@ -941,6 +1010,7 @@ export function AgentPanel({
         </header>
       )}
 
+      <div className="flex min-h-0 flex-1 gap-3">
       <div
         ref={scrollRef}
         className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain rounded-2xl border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] p-4"
@@ -1258,6 +1328,12 @@ export function AgentPanel({
         )}
         <div aria-hidden className="scroll-mb-32 lg:scroll-mb-2" ref={endRef} />
       </div>
+      {showNotes && !compact ? (
+        <div className="hidden w-72 shrink-0 lg:flex lg:flex-col">
+          <ProfileNotesBoard fresh={freshNotes} notes={notes} updating={notesUpdating} variant="side" />
+        </div>
+      ) : null}
+      </div>
 
       {setupNeeded && (
         <p className="text-[0.7rem] text-[color:var(--almanac-ink-soft)]">
@@ -1267,6 +1343,11 @@ export function AgentPanel({
       {/* Input area: pinned to the bottom of the screen on phones (where the
           page scrolls); in place on desktop (where the chat box scrolls). */}
       <div className="sticky bottom-0 z-10 -mx-2 grid gap-2 bg-[color:var(--almanac-paper)] px-2 pb-2 pt-1 lg:static lg:mx-0 lg:bg-transparent lg:p-0">
+      {showNotes ? (
+        <div className={compact ? "" : "lg:hidden"}>
+          <ProfileNotesBoard fresh={freshNotes} notes={notes} updating={notesUpdating} variant="strip" />
+        </div>
+      ) : null}
       {error && <p className="text-xs text-[#c4697a]">{error}</p>}
 
       {inputMode === "voice" ? (
