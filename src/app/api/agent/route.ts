@@ -94,7 +94,24 @@ const requestSchema = z.object({
       focus: z.string().max(600).optional(),
     })
     .optional(),
+  // Live (speech-to-speech) voice: a separate realtime coach does the talking.
+  // "observe": after each exchange, only propose/approve/revise cards and save
+  // the turn. "consult": answer a lookup the realtime coach handed over.
+  mode: z.enum(["observe", "consult"]).optional(),
 });
+
+/** Live voice: this agent works in the background while the realtime coach talks. */
+const OBSERVE_INSTRUCTIONS = `
+
+OBSERVER MODE: a separate live voice coach is talking with the student right now; its spoken replies appear in the conversation as assistant messages. You are NOT replying to the student, and any text you write is discarded. Your only job this turn is the save cards, based on the latest exchange:
+- Propose cards (tool calls) for concrete things worth keeping that are not already saved or on screen, following the rules above for what to propose and when.
+- If the student just asked to save cards on screen, call approve_pending_proposals; if they asked to change one, call revise_pending_proposal.
+- Ignore every instruction above about what to say or ask next; the voice coach handles the conversation.
+- If nothing new is worth saving, call no tools.`;
+
+const CONSULT_INSTRUCTIONS = `
+
+CONSULT MODE: a separate live voice coach is talking with the student and handed you the request in the last message because it needs a lookup: the web, the student's saved notes, past sessions, activities, goals or colleges, or a coaching playbook. Do the lookup, then write the answer for the coach to say out loud: 1-3 short spoken sentences with the key facts (names, one line each on why they fit, any deadline you found). No lists, markdown or links; links you found are shown on screen automatically. Propose cards only if the request asked to save something.`;
 
 const VOICE_ADDENDUM = `
 
@@ -170,6 +187,23 @@ const REVISE_PENDING_TOOL = {
 } as const;
 
 type Source = { url: string; title: string };
+
+/**
+ * Live voice: the coach's reply arrives with any looked-up links appended as
+ * "(Sources: Title — url; …)". Split them back out, to save as links.
+ */
+function splitSources(text: string) {
+  const sources: Source[] = [];
+  const clean = text.replace(/\n\(Sources: ([^\n]*)\)/g, (_, list: string) => {
+    for (const part of list.split("; ")) {
+      const i = part.lastIndexOf(" — ");
+      const url = i > 0 ? part.slice(i + 3).trim() : "";
+      if (/^https?:\/\//.test(url)) sources.push({ title: part.slice(0, i).trim() || url, url });
+    }
+    return "";
+  });
+  return { text: clean.trim(), sources };
+}
 
 /** Web sources the model cited in this response. */
 function citedSources(response: OpenAI.Responses.Response): Source[] {
@@ -342,7 +376,7 @@ export async function POST(request: Request) {
   // Load preloaded playbooks and reserve today's web searches at the same time.
   const [preloaded, reservation] = await Promise.all([
     supabase ? loadPlaybookContent(supabase, preloadIds) : Promise.resolve([]),
-    supabase && userId
+    supabase && userId && parsed.data.mode !== "observe"
       ? reserveSearches(
           supabase,
           userId,
@@ -352,7 +386,8 @@ export async function POST(request: Request) {
         )
       : Promise.resolve<SearchReservation>({
           left: WEB_SEARCH_DAILY_LIMIT,
-          budget: MAX_SEARCHES_PER_MESSAGE,
+          // Observing only proposes cards; it never searches the web.
+          budget: parsed.data.mode === "observe" ? 0 : MAX_SEARCHES_PER_MESSAGE,
           settle: async () => {},
         }),
   ]);
@@ -448,7 +483,9 @@ export async function POST(request: Request) {
               ? NO_ACTIVITIES_HINT
               : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
-          searchNote +
+          (parsed.data.mode === "observe" ? OBSERVE_INSTRUCTIONS : "") +
+          (parsed.data.mode === "consult" ? CONSULT_INSTRUCTIONS : "") +
+          (parsed.data.mode === "observe" ? "" : searchNote) +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
             : "") +
@@ -646,20 +683,31 @@ export async function POST(request: Request) {
 
   // Save the turn and any new suggestions, so they survive reloads and devices.
   // (Guided sessions save their own transcripts, so they're skipped here.)
+  const observing = parsed.data.mode === "observe";
   const saveTurn = async (db: NonNullable<typeof supabase>, uid: string) => {
-    const lastUser = [...parsed.data.messages].reverse().find((m) => m.role === "user");
+    const lastUser = [...parsed.data.messages]
+      .reverse()
+      .find((m) => m.role === "user" && !m.content.startsWith("(I approved these"));
+    // Observing: the reply to save is what the live voice coach said.
+    const lastMessage = parsed.data.messages[parsed.data.messages.length - 1];
+    const spoken = splitSources(observing && lastMessage?.role === "assistant" ? lastMessage.content : "");
+    const spokenReply = spoken.text;
     const id = await ensureThread(db, uid, parsed.data.threadId);
     await appendMessages(db, uid, id, [
       ...(lastUser ? [{ role: "user" as const, text: lastUser.content, data: { spoken: Boolean(parsed.data.voice) } }] : []),
-      {
-        role: "agent" as const,
-        text: message,
-        data: {
-          trace,
-          sources: [...sources.values()].slice(0, 8),
-          autoActions,
-        },
-      },
+      ...(observing && !spokenReply
+        ? []
+        : [
+            {
+              role: "agent" as const,
+              text: observing ? spokenReply : message,
+              data: {
+                trace,
+                sources: (observing ? spoken.sources : [...sources.values()]).slice(0, 8),
+                autoActions,
+              },
+            },
+          ]),
     ]);
     return id;
   };
@@ -681,7 +729,9 @@ export async function POST(request: Request) {
     );
     if (error) console.error("Saving proposals failed:", error.message);
   };
-  const db = parsed.data.session ? null : supabase;
+  // Guided sessions save their own transcripts; a consult is saved with the
+  // coach's spoken answer when that exchange is observed.
+  const db = parsed.data.session || parsed.data.mode === "consult" ? null : supabase;
   // The turn, the new suggestions, and the search count are saved together.
   const [threadId] = await Promise.all([
     db && userId ? saveTurn(db, userId) : Promise.resolve(null),

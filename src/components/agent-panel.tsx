@@ -40,6 +40,7 @@ import { toggleTask } from "@/app/dashboard/actions";
 import { ResumeImportModal } from "@/components/activities-tab";
 import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
 import { ProfileNotesBoard } from "@/components/profile-notes-board";
+import { useRealtimeVoice } from "@/components/use-realtime-voice";
 import { useVoiceConversation, type VoicePhase } from "@/components/use-voice-conversation";
 
 type SavedItem = { tool: string; args: Record<string, unknown>; ok: boolean; detail: string };
@@ -56,6 +57,10 @@ type ChatMessage = {
   sources?: Array<{ url: string; title: string }>;
   /** Small actions the agent did itself on this turn (each can be undone). */
   autoActions?: AutoAction[];
+  /** Live voice: the item id, so text can stream into this message. */
+  rtId?: string;
+  /** Live voice: still being spoken or transcribed. */
+  live?: boolean;
 };
 
 type AutoAction = { id: string | null; tool: string; summary: string; detail: string; undone?: boolean };
@@ -85,6 +90,61 @@ function fromStored(m: { role: string; text: string; data?: Record<string, unkno
     autoActions: Array.isArray(d.autoActions) ? (d.autoActions as AutoAction[]) : undefined,
     items: Array.isArray(d.items) ? (d.items as SavedItem[]) : undefined,
   };
+}
+
+/**
+ * The conversation as the agent reads it: recent turns, with saved items and
+ * looked-up links noted. Unfinished live text is left out, and back-to-back
+ * agent messages (e.g. "Let me check" then the answer) are joined.
+ */
+function toAgentMessages(list: ChatMessage[]) {
+  const out: Array<{ role: "user" | "assistant"; content: string }> = [];
+  for (const m of list) {
+    if (!m.text.trim() || m.live) continue;
+    const role = m.role === "agent" ? "assistant" : "user";
+    // Tell the agent what was already saved so it never re-proposes it.
+    const content =
+      m.role === "result"
+        ? `(I approved these and they're saved: ${m.text})`
+        : m.sources?.length
+          ? // Keep the links so the agent can save them in a note later.
+            `${m.text}\n(Sources: ${m.sources.map((src) => `${src.title} — ${src.url}`).join("; ")})`
+          : m.text;
+    const last = out[out.length - 1];
+    if (role === "assistant" && last?.role === "assistant") last.content = `${last.content} ${content}`;
+    else out.push({ role, content });
+  }
+  // Recent turns only (the agent uses the last 16), so long conversations
+  // never exceed the request limits.
+  return out.slice(-30).map((m) => ({ ...m, content: m.content.slice(0, 4000) }));
+}
+
+/** Cards on screen, so the agent can save or change them when asked. */
+function pendingForAgent(proposals: Proposal[]) {
+  return proposals.slice(0, 20).map((p) => ({
+    id: p.id,
+    summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
+    tool: p.tool,
+    args: p.args,
+  }));
+}
+
+/** Links the agent looked up (web pages only). */
+function validSources(value: unknown) {
+  return Array.isArray(value)
+    ? (value as Array<{ url: string; title: string }>).filter(
+        (src) => typeof src?.url === "string" && /^https?:\/\//.test(src.url),
+      )
+    : undefined;
+}
+
+/** Add or update a live voice message in place. */
+function upsertLive(list: ChatMessage[], rtId: string, patch: ChatMessage) {
+  const i = list.findIndex((m) => m.rtId === rtId);
+  if (i < 0) return [...list, { ...patch, rtId }];
+  const next = list.slice();
+  next[i] = { ...next[i], ...patch, rtId };
+  return next;
 }
 
 // Voice is the default way to talk to the agent; the student's choice of
@@ -486,6 +546,40 @@ export function AgentPanel({
     [],
   );
 
+  /** Apply what the agent did on a turn: new and changed cards, cards to save. */
+  const applyAgentResult = useCallback((data: Record<string, unknown>) => {
+    if (typeof data.threadId === "string") threadIdRef.current = data.threadId;
+    if (Array.isArray(data.activePlaybooks)) {
+      activePlaybooksRef.current = (data.activePlaybooks as unknown[])
+        .filter((id): id is string => typeof id === "string")
+        .slice(-3);
+    }
+    const incoming = Array.isArray(data.proposedActions)
+      ? (data.proposedActions as Array<Proposal & { tool: string }>).filter((p) =>
+          isAgentToolName(p.tool),
+        )
+      : [];
+    if (incoming.length) setProposals((cur) => [...cur, ...incoming]);
+    // The student asked to change a card on screen: update it in place.
+    const revisedList = Array.isArray(data.revised)
+      ? (data.revised as Array<{ id: string; args: Record<string, unknown> }>)
+      : [];
+    const revisedById = new Map(revisedList.map((r) => [r.id, r.args]));
+    const current = proposalsRef.current.map((p) =>
+      revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p,
+    );
+    if (revisedById.size) {
+      setProposals((cur) =>
+        cur.map((p) => (revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p)),
+      );
+    }
+    // The student asked (by voice or text) to save specific cards.
+    const approveIds = new Set(Array.isArray(data.approveIds) ? (data.approveIds as string[]) : []);
+    const toApprove = current.filter((p) => approveIds.has(p.id));
+    if (toApprove.length) void executeRef.current?.(toApprove, "all");
+    return incoming;
+  }, []);
+
   const send = useCallback(
     async (text: string, opts?: { voice?: boolean; wrapUp?: boolean }): Promise<string | null> => {
       const trimmed = text.trim();
@@ -504,44 +598,18 @@ export function AgentPanel({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            // Recent turns only (the agent uses the last 16), skipping empty ones,
-            // so long conversations never exceed the request limits.
-            messages: nextMessages
-              .filter((m) => m.text.trim())
-              .slice(-30)
-              .map((m) => ({
-                role: m.role === "agent" ? "assistant" : "user",
-                // Tell the agent what was already saved so it never re-proposes it.
-                content:
-                  m.role === "result"
-                    ? `(I approved these and they're saved: ${m.text})`
-                    : m.sources?.length
-                      ? // Keep the links so the agent can save them in a note later.
-                        `${m.text}\n(Sources: ${m.sources.map((src) => `${src.title} — ${src.url}`).join("; ")})`.slice(0, 4000)
-                      : m.text,
-              })),
+            messages: toAgentMessages(nextMessages),
             voice: Boolean(opts?.voice),
             tzOffset: new Date().getTimezoneOffset(),
             threadId: threadIdRef.current ?? undefined,
             activePlaybooks: activePlaybooksRef.current,
-            pending: proposalsRef.current.slice(0, 20).map((p) => ({
-              id: p.id,
-              summary: `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`.slice(0, 400),
-              tool: p.tool,
-              args: p.args,
-            })),
+            pending: pendingForAgent(proposalsRef.current),
             onboarding,
             wrapUp: Boolean(opts?.wrapUp),
           }),
         });
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || "The agent could not respond.");
-        if (typeof data.threadId === "string") threadIdRef.current = data.threadId;
-        if (Array.isArray(data.activePlaybooks)) {
-          activePlaybooksRef.current = (data.activePlaybooks as unknown[])
-            .filter((id): id is string => typeof id === "string")
-            .slice(-3);
-        }
         setMessages((cur) => [
           ...cur,
           {
@@ -553,36 +621,10 @@ export function AgentPanel({
               Array.isArray(data.autoActions) && data.autoActions.length
                 ? (data.autoActions as AutoAction[])
                 : undefined,
-            sources: Array.isArray(data.sources)
-              ? (data.sources as Array<{ url: string; title: string }>).filter(
-                  (src) => typeof src?.url === "string" && /^https?:\/\//.test(src.url),
-                )
-              : undefined,
+            sources: validSources(data.sources),
           },
         ]);
-        const incoming = Array.isArray(data.proposedActions)
-          ? (data.proposedActions as Array<Proposal & { tool: string }>).filter((p) =>
-              isAgentToolName(p.tool),
-            )
-          : [];
-        if (incoming.length) setProposals((cur) => [...cur, ...incoming]);
-        // The student asked to change a card on screen: update it in place.
-        const revisedList = Array.isArray(data.revised)
-          ? (data.revised as Array<{ id: string; args: Record<string, unknown> }>)
-          : [];
-        const revisedById = new Map(revisedList.map((r) => [r.id, r.args]));
-        const current = proposalsRef.current.map((p) =>
-          revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p,
-        );
-        if (revisedById.size) {
-          setProposals((cur) =>
-            cur.map((p) => (revisedById.has(p.id) ? { ...p, args: revisedById.get(p.id)!, updated: true } : p)),
-          );
-        }
-        // The student asked (by voice or text) to save specific cards.
-        const approveIds = new Set(Array.isArray(data.approveIds) ? (data.approveIds as string[]) : []);
-        const toApprove = current.filter((p) => approveIds.has(p.id));
-        if (toApprove.length) void executeRef.current?.(toApprove, "all");
+        applyAgentResult(data);
         return (data.message as string) || null;
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong.");
@@ -591,11 +633,13 @@ export function AgentPanel({
         setThinking(false);
       }
     },
-    [messages, thinking, preview, onboarding, updateNotes],
+    [messages, thinking, preview, onboarding, updateNotes, applyAgentResult],
   );
 
   // Paused: the mic is off but the conversation is kept, ready to resume.
   const [paused, setPaused] = useState(false);
+  // Turn-based voice (record, transcribe, reply, speak): the fallback when
+  // live voice can't connect.
   const voice = useVoiceConversation({
     // A short phrase in a script the student hasn't used is almost always
     // background noise or music mis-transcribed; ignore it and keep listening.
@@ -603,12 +647,238 @@ export function AgentPanel({
       isStrayTranscript(text, messages) ? Promise.resolve(null) : send(text, { voice: true }),
     onAutoPause: () => setPaused(true),
   });
-  const voiceStop = voice.stop;
+
+  // Live voice (speech to speech): a realtime coach does the talking, and the
+  // agent works in the background after each exchange, putting up save cards
+  // and saving the conversation, and answering lookups the coach hands over.
+  const messagesRef = useRef(messages);
+  useEffect(() => {
+    messagesRef.current = messages;
+  });
+  const [voiceEngine, setVoiceEngine] = useState<"live" | "turns">("live");
+  // Said when the student next taps the mic (live voice couldn't connect).
+  const nextOpenerRef = useRef<string | null>(null);
+  const seenCoachIdsRef = useRef(new Set<string>());
+  // Links from a lookup, shown with the coach's next reply.
+  const pendingSourcesRef = useRef<{ sources?: ChatMessage["sources"]; trace?: string[] } | null>(null);
+  const consultingRef = useRef(0);
+  // A lookup came back and the coach hasn't started saying the answer yet.
+  const answerDueRef = useRef(false);
+  const observeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const observingRef = useRef(false);
+  const observeAgainRef = useRef(false);
+  // The last student message the agent has reviewed.
+  const observedRef = useRef<string | null>(null);
+  // Tells the live coach something it can't hear (set once it exists, below).
+  const liveNoteRef = useRef<(text: string) => void>(() => {});
+  const observeRef = useRef<() => Promise<void>>(async () => {});
+
+
+  /**
+   * After each exchange (the student spoke, the coach answered), the agent
+   * reviews it: it puts up cards for anything worth saving, saves cards the
+   * student asked to save, and saves the exchange to the conversation.
+   */
+  async function observe() {
+    if (preview) return;
+    if (observingRef.current) {
+      observeAgainRef.current = true;
+      return;
+    }
+    const list = messagesRef.current;
+    let lastStudent = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role === "user" && list[i].rtId) {
+        lastStudent = i;
+        break;
+      }
+    }
+    if (lastStudent < 0) return;
+    const student = list[lastStudent];
+    if (student.live || student.rtId === observedRef.current) return;
+    const after = list.slice(lastStudent + 1);
+    // Wait until the coach has finished answering (including any lookup).
+    if (after.some((m) => m.live) || consultingRef.current > 0 || answerDueRef.current) return;
+    if (!after.some((m) => m.role === "agent" && m.text.trim())) return;
+    observedRef.current = student.rtId ?? null;
+    observingRef.current = true;
+    try {
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: toAgentMessages(list),
+          voice: true,
+          mode: "observe",
+          tzOffset: new Date().getTimezoneOffset(),
+          threadId: threadIdRef.current ?? undefined,
+          activePlaybooks: activePlaybooksRef.current,
+          pending: pendingForAgent(proposalsRef.current),
+          onboarding,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && !data.error) {
+        const added = applyAgentResult(data);
+        // Let the coach know, so it can mention the cards.
+        if (added.length) {
+          liveNoteRef.current(
+            `On the student's screen now, waiting for their approval: ${added
+              .map((p) => `${TOOL_META[p.tool].label}: ${summarizeAction(p.tool, p.args)}`)
+              .join("; ")}. Mention it briefly when it fits; don't read out the details.`,
+          );
+        }
+      }
+    } catch {
+      // The conversation carries on; the next exchange is reviewed with it.
+    } finally {
+      observingRef.current = false;
+      if (observeAgainRef.current) {
+        observeAgainRef.current = false;
+        if (observeTimerRef.current) clearTimeout(observeTimerRef.current);
+        observeTimerRef.current = setTimeout(() => void observeRef.current(), 700);
+      }
+    }
+  }
+  useEffect(() => {
+    observeRef.current = observe;
+  });
+  const scheduleObserve = useCallback(() => {
+    if (observeTimerRef.current) clearTimeout(observeTimerRef.current);
+    observeTimerRef.current = setTimeout(() => void observeRef.current(), 700);
+  }, []);
+  useEffect(
+    () => () => {
+      if (observeTimerRef.current) clearTimeout(observeTimerRef.current);
+    },
+    [],
+  );
+
+  const live = useRealtimeVoice({
+    onStudentText: (id, text, final) => {
+      if (final) {
+        const others = messagesRef.current.filter((m) => m.rtId !== id);
+        // Nothing heard, or background noise mis-transcribed: drop it.
+        if (!text || isStrayTranscript(text, others)) {
+          setMessages((cur) => cur.filter((m) => m.rtId !== id));
+          return;
+        }
+        if (onboarding) void updateNotes(upsertLive(messagesRef.current, id, { role: "user", text, spoken: true }));
+        scheduleObserve();
+      }
+      setMessages((cur) => upsertLive(cur, id, { role: "user", text, spoken: true, live: !final }));
+    },
+    onCoachText: (id, text, final) => {
+      let extra: Partial<ChatMessage> = {};
+      if (!seenCoachIdsRef.current.has(id)) {
+        seenCoachIdsRef.current.add(id);
+        if (consultingRef.current === 0) answerDueRef.current = false;
+        extra = pendingSourcesRef.current ?? {};
+        pendingSourcesRef.current = null;
+      }
+      if (final && !text) {
+        setMessages((cur) => cur.filter((m) => m.rtId !== id));
+        return;
+      }
+      setMessages((cur) => upsertLive(cur, id, { role: "agent", text, live: !final, ...extra }));
+      if (final) scheduleObserve();
+    },
+    onConsult: async (request) => {
+      consultingRef.current += 1;
+      try {
+        const res = await fetch("/api/agent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: [
+              ...toAgentMessages(messagesRef.current),
+              { role: "user", content: `(Request from the live voice coach) ${request || "Help with the student's last question."}` },
+            ],
+            voice: true,
+            mode: "consult",
+            tzOffset: new Date().getTimezoneOffset(),
+            threadId: threadIdRef.current ?? undefined,
+            activePlaybooks: activePlaybooksRef.current,
+            pending: pendingForAgent(proposalsRef.current),
+            onboarding,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || "lookup failed");
+        applyAgentResult(data);
+        const sources = validSources(data.sources);
+        const trace = Array.isArray(data.trace) ? (data.trace as string[]) : undefined;
+        if (sources?.length || trace?.length) pendingSourcesRef.current = { sources, trace };
+        return (data.message as string) || "";
+      } finally {
+        // The coach's spoken answer (when it finishes) triggers the review.
+        consultingRef.current = Math.max(0, consultingRef.current - 1);
+        answerDueRef.current = true;
+      }
+    },
+    onAutoPause: () => {
+      finishLive();
+      setPaused(true);
+    },
+    onDropped: () => {
+      finishLive();
+      setPaused(true);
+    },
+  });
+
+  const { addNote: liveAddNote } = live;
+  useEffect(() => {
+    liveNoteRef.current = liveAddNote;
+  }, [liveAddNote]);
+
+  /** Close out half-finished live messages when voice stops. */
+  const finishLive = useCallback(() => {
+    answerDueRef.current = false;
+    setMessages((cur) =>
+      cur.some((m) => m.live)
+        ? cur.filter((m) => !m.live || m.text.trim()).map((m) => (m.live ? { ...m, live: false } : m))
+        : cur,
+    );
+    scheduleObserve();
+  }, [scheduleObserve]);
+
+  const liveVoice = voiceEngine === "live";
+  const voicePhase = liveVoice ? live.phase : voice.phase;
+  const voiceNotice = liveVoice ? live.notice : voice.notice;
+  const { stop: turnsStop } = voice;
+  const { stop: liveStop } = live;
+  const voiceStop = useCallback(() => {
+    turnsStop();
+    liveStop();
+    finishLive();
+  }, [turnsStop, liveStop, finishLive]);
   const stopVoice = useCallback(() => {
     setPaused(false);
     voiceStop();
   }, [voiceStop]);
-  const voiceOn = voice.phase !== "off";
+  const voiceOn = voicePhase !== "off";
+
+  /**
+   * Start talking: live voice when it connects, otherwise the turn-based voice.
+   * `history` is the conversation before this opener.
+   */
+  async function startVoiceWith(opener: string, opts: { onboarding: boolean; history: ChatMessage[] }) {
+    if (voiceEngine === "live") {
+      const result = await live.start({
+        opener,
+        onboarding: opts.onboarding,
+        history: toAgentMessages(opts.history).slice(-16),
+      });
+      if (result !== "unavailable") return;
+      // Live voice isn't available: switch to the turn-based voice. It needs a
+      // fresh tap to play audio on phones, so wait for the next one.
+      setVoiceEngine("turns");
+      nextOpenerRef.current = opener;
+      setPaused(true);
+      return;
+    }
+    void voice.start(opener);
+  }
 
   function pauseVoice() {
     voiceStop();
@@ -618,7 +888,9 @@ export function AgentPanel({
 
   function resumeVoice() {
     setPaused(false);
-    void voice.start("Okay, I'm back. Go ahead whenever you're ready.");
+    const opener = nextOpenerRef.current ?? "Okay, I'm back. Go ahead whenever you're ready.";
+    nextOpenerRef.current = null;
+    void startVoiceWith(opener, { onboarding, history: messages });
   }
   const [inputMode, setInputMode] = useState<"voice" | "text">("voice");
   const [voiceSupported, setVoiceSupported] = useState(true);
@@ -681,6 +953,10 @@ export function AgentPanel({
         // Show exactly what was saved, right in the conversation.
         const saved = (data.results ?? []) as Array<{ tool: string; ok: boolean; detail: string }>;
         if (saved.length) {
+          // A live voice coach can't see the screen; tell it what was saved.
+          liveNoteRef.current(
+            `The student just approved and saved: ${saved.map((r) => r.detail).join("; ")}. Don't suggest these again.`,
+          );
           setMessages((cur) => [
             ...cur,
             {
@@ -882,9 +1158,12 @@ export function AgentPanel({
   function newConversation() {
     if (thinking) return;
     digestNow();
-    voice.stop();
+    voiceStop();
     setPaused(false);
     setMessages([]);
+    nextOpenerRef.current = null;
+    pendingSourcesRef.current = null;
+    observedRef.current = null;
     setLastWrapUpAt(0);
     setOnboarding(false);
     notesRequestRef.current += 1;
@@ -947,19 +1226,21 @@ export function AgentPanel({
     if (messages.length === 0 && profileEmpty && !setupSkipped && !onboarding) {
       setOnboarding(true);
       setMessages([{ role: "agent", text: SETUP_OPENER }]);
-      void voice.start(SETUP_OPENER);
+      void startVoiceWith(SETUP_OPENER, { onboarding: true, history: [] });
       return;
     }
     const opener = voiceOpener(messages.some((m) => m.role === "user"), proposals.length);
     setMessages((cur) => [...cur, { role: "agent", text: opener }]);
-    void voice.start(opener);
+    void startVoiceWith(opener, { onboarding, history: messages });
   }
 
   function startTalkThrough() {
     setOnboarding(true);
     setMessages([{ role: "agent", text: SETUP_OPENER }]);
     // In voice mode the agent asks its first question out loud, then listens.
-    if (inputMode === "voice" && voiceSupported) void voice.start(SETUP_OPENER);
+    if (inputMode === "voice" && voiceSupported) {
+      void startVoiceWith(SETUP_OPENER, { onboarding: true, history: [] });
+    }
   }
 
   function skipSetup() {
@@ -1209,7 +1490,7 @@ export function AgentPanel({
                 ].join(" ")}
               >
                 {m.spoken && <Mic aria-label="Spoken" className="-mt-0.5 mr-1.5 inline opacity-70" size={12} />}
-                {m.text}
+                {m.text || (m.live ? "…" : "")}
               </p>
               {m.role === "agent" && m.autoActions?.length ? (
                 <div className="flex max-w-[85%] flex-wrap gap-1.5">
@@ -1366,12 +1647,12 @@ export function AgentPanel({
         <VoiceControls
           compact={compact}
           fresh={fresh}
-          notice={voiceOn ? null : voice.notice}
+          notice={voiceOn ? null : voiceNotice}
           // One button: tap to start a conversation, tap again to pause it.
           onOrb={voiceOn ? pauseVoice : paused ? resumeVoice : startVoice}
           onSave={!voiceOn && hasProgress && !thinking && !preview ? wrapUp : undefined}
           onType={() => switchInputMode("text")}
-          phase={voice.phase}
+          phase={voicePhase}
           stopped={paused}
         />
       ) : (
@@ -1472,7 +1753,9 @@ function VoiceControls({
   const inConversation = phase !== "off";
   const caption =
     notice ??
-    (phase === "speaking"
+    (phase === "connecting"
+      ? "Connecting · tap to cancel"
+      : phase === "speaking"
       ? "Talk anytime to interrupt · tap to pause"
       : phase === "hearing"
         ? "Hearing you · tap to pause"
@@ -1526,7 +1809,7 @@ function VoiceControls({
                 ? "bg-[color:var(--almanac-ink)] text-[color:var(--almanac-paper)]"
                 : listening
                   ? "bg-[#c4697a] text-white"
-                  : phase === "thinking"
+                  : phase === "thinking" || phase === "connecting"
                     ? "bg-[color:var(--almanac-ink)]/80 text-[color:var(--almanac-paper)]"
                     : stopped
                       ? "border border-[color:var(--almanac-rule)] bg-[color:var(--almanac-paper-deep)] text-[color:var(--almanac-ink)]"
@@ -1555,7 +1838,7 @@ function VoiceControls({
             ) : null}
             {phase === "speaking" ? (
               <Volume2 size={iconSize} />
-            ) : phase === "thinking" ? (
+            ) : phase === "thinking" || phase === "connecting" ? (
               <Loader2 className="animate-spin" size={iconSize} />
             ) : stopped && !listening ? (
               <Play className="translate-x-0.5" size={iconSize} />
