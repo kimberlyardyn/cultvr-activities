@@ -45,9 +45,11 @@ export async function appendMessages(
     .filter((m) => m.text.trim())
     .map((m) => ({ thread_id: threadId, user_id: userId, role: m.role, text: m.text.slice(0, 8000), data: m.data ?? {} }));
   if (!rows.length) return;
-  const { error } = await supabase.from("agent_messages").insert(rows);
+  const [{ error }] = await Promise.all([
+    supabase.from("agent_messages").insert(rows),
+    supabase.from("agent_threads").update({ updated_at: new Date().toISOString() }).eq("id", threadId),
+  ]);
   if (error) console.error("appendMessages failed:", error.message);
-  await supabase.from("agent_threads").update({ updated_at: new Date().toISOString() }).eq("id", threadId);
 }
 
 /** The student's most recent conversation (last 60 messages), if any. */

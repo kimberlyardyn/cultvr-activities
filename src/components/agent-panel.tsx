@@ -18,7 +18,6 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  Square,
   Volume2,
   X,
 } from "lucide-react";
@@ -95,7 +94,7 @@ const INPUT_MODE_KEY = "cultvr-agent-input-mode";
 // Profile-setup welcome for students whose profile is still blank.
 const SETUP_SKIPPED_KEY = "cultvr-profile-setup-skipped";
 const SETUP_OPENER =
-  "Let's build your profile together! I'll start with a few quick basics, and then you can tell me about whatever you'd like. First, what grade are you in?";
+  "Hi! I'm your Cultvr coach. To give you advice that fits you, let's start by setting up your profile. It takes a couple of minutes: a few basics, then anything you'd like to share about your activities and interests. If you're short on time, we can just do the basics today. First, what grade are you in?";
 
 // Said out loud the moment the student taps Talk, so the agent speaks first.
 const GREETINGS = [
@@ -1039,10 +1038,16 @@ export function AgentPanel({
               Let&apos;s set up your profile first
             </h3>
             <p className="mt-1.5 text-sm leading-6 text-[color:var(--almanac-ink-soft)]">
-              I can give you much better advice once I know what you have been up to. How would you
-              like to start?
+              I&apos;m your Cultvr coach. Talk or type with me about your activities, goals, and
+              college plans, and I&apos;ll suggest next steps. Nothing is saved until you approve it.
             </p>
-            <div className={compact ? "mt-4 grid gap-2" : "mt-4 grid gap-2 sm:grid-cols-3"}>
+            <ul className="mt-2.5 list-disc space-y-1 pl-5 text-sm leading-6 text-[color:var(--almanac-ink)] marker:text-[color:var(--almanac-ink-soft)]">
+              <li>Setting up your profile takes a couple of minutes: a few basics, then your activities and interests.</li>
+              <li>Short on time? Just do the basics now and add more later.</li>
+              <li>Have more time? Go deeper and brainstorm activities and plans.</li>
+            </ul>
+            <p className="mt-3 text-sm font-medium text-[color:var(--almanac-ink)]">How would you like to start?</p>
+            <div className={compact ? "mt-2.5 grid gap-2" : "mt-2.5 grid gap-2 sm:grid-cols-3"}>
               <SetupOption
                 detail="PDF, Word, or text"
                 icon={FileText}
@@ -1065,13 +1070,20 @@ export function AgentPanel({
                 title="Talk it through with me"
               />
             </div>
-            <button
-              className="mt-3 text-xs text-[color:var(--almanac-ink-soft)] underline-offset-2 hover:underline"
-              onClick={skipSetup}
-              type="button"
-            >
-              Skip for now
-            </button>
+            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[color:var(--almanac-ink-soft)]">
+              <button className="underline-offset-2 hover:underline" onClick={skipSetup} type="button">
+                Skip for now
+              </button>
+              <button
+                className="underline-offset-2 hover:underline"
+                onClick={() =>
+                  window.dispatchEvent(new CustomEvent("cultvr:navigate-tab", { detail: { tab: "guide" } }))
+                }
+                type="button"
+              >
+                How Cultvr works
+              </button>
+            </div>
           </div>
         )}
 
@@ -1355,19 +1367,9 @@ export function AgentPanel({
           compact={compact}
           fresh={fresh}
           notice={voiceOn ? null : voice.notice}
-          onOrb={
-            voice.phase === "speaking"
-              ? () => voice.interrupt()
-              : voice.phase === "listening" || voice.phase === "hearing"
-                ? voice.finishTurn
-                : voice.phase === "thinking"
-                  ? undefined
-                  : paused
-                    ? resumeVoice
-                    : startVoice
-          }
+          // One button: tap to start a conversation, tap again to pause it.
+          onOrb={voiceOn ? pauseVoice : paused ? resumeVoice : startVoice}
           onSave={!voiceOn && hasProgress && !thinking && !preview ? wrapUp : undefined}
-          onStop={voiceOn ? pauseVoice : undefined}
           onType={() => switchInputMode("text")}
           phase={voice.phase}
           stopped={paused}
@@ -1453,7 +1455,6 @@ function VoiceControls({
   compact,
   notice,
   onOrb,
-  onStop,
   onType,
   onSave,
 }: {
@@ -1464,34 +1465,29 @@ function VoiceControls({
   compact: boolean;
   notice: string | null;
   onOrb?: () => void;
-  onStop?: () => void;
   onType: () => void;
   onSave?: () => void;
 }) {
   const listening = phase === "listening" || phase === "hearing";
+  const inConversation = phase !== "off";
   const caption =
     notice ??
     (phase === "speaking"
-      ? "Tap or just talk to interrupt"
+      ? "Talk anytime to interrupt · tap to pause"
       : phase === "hearing"
-        ? "Hearing you… tap when done"
+        ? "Hearing you · tap to pause"
         : phase === "listening"
-          ? "Listening… tap when done"
+          ? "Listening · tap to pause"
           : phase === "thinking"
-            ? "Thinking…"
+            ? "Thinking · tap to pause"
             : stopped
-              ? "Tap to continue"
-              : "Tap to talk");
-  const orbLabel =
-    phase === "speaking"
-      ? "Interrupt and talk"
-      : listening
-        ? "Done talking, send now"
-        : phase === "thinking"
-          ? "Thinking"
-          : stopped
-            ? "Continue the conversation"
-            : "Start talking";
+              ? "Paused · tap to keep talking"
+              : "Tap to start talking");
+  const orbLabel = inConversation
+    ? "Pause the conversation"
+    : stopped
+      ? "Continue the conversation"
+      : "Start talking";
   const iconSize = compact ? 22 : 26;
 
   return (
@@ -1572,18 +1568,7 @@ function VoiceControls({
           </p>
         </div>
 
-        {onStop ? (
-          <button
-            className="inline-flex items-center gap-1.5 justify-self-end rounded-full border border-[color:var(--almanac-rule)] px-3 py-1.5 text-xs font-medium text-[color:var(--almanac-ink)] transition hover:bg-black/[0.04]"
-            onClick={onStop}
-            type="button"
-          >
-            <Square size={11} />
-            Stop
-          </button>
-        ) : (
-          <span aria-hidden />
-        )}
+        <span aria-hidden />
       </div>
     </div>
   );

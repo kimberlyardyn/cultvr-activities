@@ -157,7 +157,16 @@ export function ContactForm({ onSent }: { onSent?: () => void }) {
 }
 
 /** "Help & feedback": the contact form in a small dialog, opened from the nav. */
-export function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function HelpDialog({
+  open,
+  onClose,
+  onGuide,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Opens the in-app guide. */
+  onGuide?: () => void;
+}) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -186,6 +195,15 @@ export function HelpDialog({ open, onClose }: { open: boolean; onClose: () => vo
             <p className="mt-1 text-[0.75rem] leading-5 text-[color:var(--almanac-ink-soft)]">
               A question, a bug, or an idea? Send us a note. Screenshots help.
             </p>
+            {onGuide ? (
+              <button
+                className="mt-1.5 text-[0.75rem] font-medium text-[color:var(--almanac-ink)] underline underline-offset-2"
+                onClick={onGuide}
+                type="button"
+              >
+                New here? Read the guide
+              </button>
+            ) : null}
           </div>
           <button
             aria-label="Close"

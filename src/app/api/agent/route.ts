@@ -17,7 +17,7 @@ import {
   playbooksForSession,
   type PlaybookMeta,
 } from "@/lib/agent/playbooks";
-import { reserveSearches } from "@/lib/agent/search-usage";
+import { reserveSearches, type SearchReservation } from "@/lib/agent/search-usage";
 import { runAction } from "@/lib/agent/actions";
 import { emitEvent } from "@/lib/agent/events";
 import { tierOf } from "@/lib/agent/policy";
@@ -248,6 +248,7 @@ export async function POST(request: Request) {
     );
   }
 
+  const startedAt = performance.now();
   const parsed = requestSchema.safeParse(await request.json());
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid agent payload." }, { status: 400 });
@@ -262,6 +263,8 @@ export async function POST(request: Request) {
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
   let isAdmin = false;
+  // Started early so it loads alongside the student's context.
+  let playbooksPromise: Promise<PlaybookMeta[]> = Promise.resolve([]);
 
   if (hasSupabaseEnv()) {
     supabase = await createClient();
@@ -272,12 +275,16 @@ export async function POST(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const limited = await rateLimit(user.id, "agent");
+    // Independent lookups run together to keep voice replies quick.
+    playbooksPromise = listPlaybooks(supabase);
+    const [limited, studentContext] = await Promise.all([
+      rateLimit(user.id, "agent"),
+      buildStudentSessionContext(supabase, user.id),
+    ]);
     if (limited) return limited;
     userId = user.id;
     isAdmin = isAdminEmail(user.email);
 
-    const studentContext = await buildStudentSessionContext(supabase, user.id);
     context = formatStudentContextForPrompt(studentContext) || context;
     adminInstructions = studentContext.adminInstructions;
     noActivities = !studentContext.activities.length;
@@ -324,7 +331,7 @@ export async function POST(request: Request) {
   // Coaching playbooks: the agent sees the catalog and loads full text only when
   // the conversation calls for it. Ones already in use stay loaded, and a guided
   // session preloads the playbooks attached to it.
-  const playbooks: PlaybookMeta[] = supabase ? await listPlaybooks(supabase) : [];
+  const playbooks: PlaybookMeta[] = await playbooksPromise;
   const playbookById = new Map(playbooks.map((p) => [p.id, p]));
   const preloadIds = [
     ...playbooksForSession(playbooks, parsed.data.session?.label).map((p) => p.id),
@@ -332,7 +339,23 @@ export async function POST(request: Request) {
   ]
     .filter((id, i, all) => all.indexOf(id) === i)
     .slice(-3);
-  const preloaded = supabase ? await loadPlaybookContent(supabase, preloadIds) : [];
+  // Load preloaded playbooks and reserve today's web searches at the same time.
+  const [preloaded, reservation] = await Promise.all([
+    supabase ? loadPlaybookContent(supabase, preloadIds) : Promise.resolve([]),
+    supabase && userId
+      ? reserveSearches(
+          supabase,
+          userId,
+          startOfStudentDay(parsed.data.tzOffset ?? 0),
+          WEB_SEARCH_DAILY_LIMIT,
+          MAX_SEARCHES_PER_MESSAGE,
+        )
+      : Promise.resolve<SearchReservation>({
+          left: WEB_SEARCH_DAILY_LIMIT,
+          budget: MAX_SEARCHES_PER_MESSAGE,
+          settle: async () => {},
+        }),
+  ]);
   const loadedIds = new Set(preloaded.map((p) => p.id));
   const usedPlaybooks = new Set<string>(loadedIds);
   const unloaded = playbooks.filter((p) => !loadedIds.has(p.id));
@@ -373,19 +396,9 @@ export async function POST(request: Request) {
         ]
       : []),
   ];
-  // Daily web-search allowance. This message's share is reserved up front so a
-  // parallel request (another tab) already sees it; unused searches are
-  // released after the reply.
-  const reservation =
-    supabase && userId
-      ? await reserveSearches(
-          supabase,
-          userId,
-          startOfStudentDay(parsed.data.tzOffset ?? 0),
-          WEB_SEARCH_DAILY_LIMIT,
-          MAX_SEARCHES_PER_MESSAGE,
-        )
-      : { left: WEB_SEARCH_DAILY_LIMIT, budget: MAX_SEARCHES_PER_MESSAGE, settle: async () => {} };
+  // Daily web-search allowance (reserved above, alongside the playbooks). This
+  // message's share is reserved up front so a parallel request (another tab)
+  // already sees it; unused searches are released after the reply.
   const searchesLeft = reservation.left;
   let searchBudget = reservation.budget;
   // Web search is offered only while this message's reserved searches remain.
@@ -415,6 +428,7 @@ export async function POST(request: Request) {
     ? `\n\nProposal cards on screen awaiting the student's approval (they can tap them, or ask you to save them — then call approve_pending_proposals; or ask you to change one — then call revise_pending_proposal; don't propose these again):\n${pending.map((p) => `- [${p.id}] ${p.summary}${p.args ? `\n  current details: ${JSON.stringify(p.args).slice(0, 1200)}` : ""}`).join("\n")}`
     : "";
 
+  const contextReadyAt = performance.now();
   let response = await createResponse({
     model: env.openaiModel,
     tool_choice: "auto",
@@ -612,8 +626,10 @@ export async function POST(request: Request) {
 
   message = stripLinks(message);
 
+  const modelDoneAt = performance.now();
   // Record the searches run (counted toward today's limit) and free the rest.
-  await reservation.settle(searchQueries);
+  // Runs alongside saving the turn below.
+  const settled = reservation.settle(searchQueries);
   if (searchQueries.length) {
     const remaining = Math.max(0, searchesLeft - searchQueries.length);
     trace.push(
@@ -630,11 +646,10 @@ export async function POST(request: Request) {
 
   // Save the turn and any new suggestions, so they survive reloads and devices.
   // (Guided sessions save their own transcripts, so they're skipped here.)
-  let threadId: string | null = null;
-  if (supabase && userId && !parsed.data.session) {
-    threadId = await ensureThread(supabase, userId, parsed.data.threadId);
+  const saveTurn = async (db: NonNullable<typeof supabase>, uid: string) => {
     const lastUser = [...parsed.data.messages].reverse().find((m) => m.role === "user");
-    await appendMessages(supabase, userId, threadId, [
+    const id = await ensureThread(db, uid, parsed.data.threadId);
+    await appendMessages(db, uid, id, [
       ...(lastUser ? [{ role: "user" as const, text: lastUser.content, data: { spoken: Boolean(parsed.data.voice) } }] : []),
       {
         role: "agent" as const,
@@ -646,24 +661,39 @@ export async function POST(request: Request) {
         },
       },
     ]);
-    if (proposals.length) {
-      const expires = new Date(Date.now() + 14 * 86_400_000).toISOString();
-      const { error } = await supabase.from("agent_actions").insert(
-        proposals.map((p) => ({
-          user_id: userId,
-          tool: p.tool,
-          args: p.args,
-          reason: p.reason ?? null,
-          status: "proposed",
-          result: null,
-          source: "chat",
-          proposal_id: p.id,
-          expires_at: expires,
-        })),
-      );
-      if (error) console.error("Saving proposals failed:", error.message);
-    }
-  }
+    return id;
+  };
+  const saveProposals = async (db: NonNullable<typeof supabase>, uid: string) => {
+    if (!proposals.length) return;
+    const expires = new Date(Date.now() + 14 * 86_400_000).toISOString();
+    const { error } = await db.from("agent_actions").insert(
+      proposals.map((p) => ({
+        user_id: uid,
+        tool: p.tool,
+        args: p.args,
+        reason: p.reason ?? null,
+        status: "proposed",
+        result: null,
+        source: "chat",
+        proposal_id: p.id,
+        expires_at: expires,
+      })),
+    );
+    if (error) console.error("Saving proposals failed:", error.message);
+  };
+  const db = parsed.data.session ? null : supabase;
+  // The turn, the new suggestions, and the search count are saved together.
+  const [threadId] = await Promise.all([
+    db && userId ? saveTurn(db, userId) : Promise.resolve(null),
+    db && userId ? saveProposals(db, userId) : Promise.resolve(),
+    settled,
+  ]);
+  // One line per turn in the server logs, to see where reply time goes.
+  console.log(
+    `agent timing: context=${Math.round(contextReadyAt - startedAt)}ms model=${Math.round(
+      modelDoneAt - contextReadyAt,
+    )}ms save=${Math.round(performance.now() - modelDoneAt)}ms`,
+  );
 
   return NextResponse.json({
     message,
