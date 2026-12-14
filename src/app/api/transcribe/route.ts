@@ -87,6 +87,10 @@ const NOISE_PHRASES = [
 
 function isLikelyNoise(text: string) {
   if (!text) return true;
+  // From silence, the model sometimes returns a label from its own prompt
+  // ("context:") or echoes the prompt back instead of real speech.
+  if (/^(context|prompt|transcript(ion)?)\s*:?\s*$/i.test(text)) return true;
+  if (/college counselor about classes|if there is no clear speech/i.test(text)) return true;
   // Only punctuation, symbols, or music notes.
   if (!/[\p{L}\p{N}]/u.test(text)) return true;
   return NOISE_PHRASES.some((re) => re.test(text));
