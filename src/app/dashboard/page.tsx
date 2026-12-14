@@ -29,6 +29,7 @@ const dashboardTabs = new Set([
   "goals",
   "timeline",
   "discover",
+  "guide",
 ]);
 
 export default async function DashboardPage({

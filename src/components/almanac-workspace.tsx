@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BookMarked,
   BookOpen,
   CalendarClock,
   Compass,
@@ -31,6 +32,7 @@ import {
 } from "@/app/dashboard/actions";
 import { AdminInstructionsSection } from "@/components/admin-instructions-section";
 import { HelpDialog } from "@/components/contact-admin-section";
+import { GuideView } from "@/components/guide-view";
 import { ResumeProfileSection } from "@/components/resume-profile-section";
 import { ActionPlan } from "@/components/action-plan";
 import { toast } from "@/components/toast";
@@ -67,6 +69,7 @@ type Tab =
   | "overview"
   | "activities"
   | "discover"
+  | "guide"
   | "goals"
   | "sessions"
   | "action-plan"
@@ -124,6 +127,7 @@ const nav = [
   { id: "notes", label: "Notes", icon: StickyNote },
   { id: "timeline", label: "Timeline", icon: CalendarClock },
   { id: "discover", label: "Discover", icon: Compass },
+  { id: "guide", label: "Guide", icon: BookMarked },
 ] satisfies Array<{ id: Tab; label: string; icon: typeof BookOpen }>;
 
 export function AlmanacWorkspace({
@@ -153,7 +157,8 @@ export function AlmanacWorkspace({
       initialTab === "action-plan" ||
       initialTab === "notes" ||
       initialTab === "timeline" ||
-      initialTab === "discover"
+      initialTab === "discover" ||
+      initialTab === "guide"
       ? initialTab
       : "agent",
   );
@@ -304,7 +309,8 @@ export function AlmanacWorkspace({
         next === "action-plan" ||
         next === "notes" ||
         next === "timeline" ||
-        next === "discover"
+        next === "discover" ||
+        next === "guide"
       ) {
         setTab(next);
       }
@@ -511,6 +517,7 @@ export function AlmanacWorkspace({
           <AgentSurface mode={tab === "agent" ? "page" : "dock"} />
           {tab === "activities" ? <ActivitiesView activities={activities} /> : null}
           {tab === "discover" ? <DiscoverView /> : null}
+          {tab === "guide" ? <GuideView /> : null}
           {tab === "goals" ? <GoalsView goals={goals} /> : null}
           {tab === "sessions" ? (
             <GuidedSessionsView activities={activities} awards={awards} goals={goals} notes={notes} />
@@ -539,7 +546,14 @@ export function AlmanacWorkspace({
       {prefsOpen ? (
         <div className="fixed inset-0 z-40" onClick={() => setPrefsOpen(false)} />
       ) : null}
-      <HelpDialog onClose={() => setHelpOpen(false)} open={helpOpen} />
+      <HelpDialog
+        onClose={() => setHelpOpen(false)}
+        onGuide={() => {
+          setHelpOpen(false);
+          setTab("guide");
+        }}
+        open={helpOpen}
+      />
     </main>
   );
 }
