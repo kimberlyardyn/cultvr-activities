@@ -3,6 +3,7 @@
 import { Loader2, Mic, PhoneOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { voiceInputSettings } from "@/lib/voice-input";
 
 type VoiceStatus = "idle" | "connecting" | "live" | "error";
 
@@ -137,11 +138,7 @@ export function VoicePanel({
               // no longer sends them to the browser); only fill them in otherwise.
               ...(tokenData?.serverInstructions ? {} : { instructions: sessionInstruction }),
               audio: {
-                input: {
-                  transcription: {
-                    model: "gpt-4o-transcribe",
-                  },
-                },
+                input: voiceInputSettings(),
               },
             },
           }),

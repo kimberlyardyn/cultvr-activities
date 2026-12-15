@@ -10,6 +10,7 @@ import {
   goalTokens,
   isGoalPrompt,
 } from "@/lib/voice-coach";
+import { voiceInputSettings } from "@/lib/voice-input";
 
 export type AwardVoiceUpdate = {
   name?: string;
@@ -261,7 +262,7 @@ export function AwardVoiceCoach({
               instructions: sessionInstruction,
               tools: [UPDATE_FIELDS_TOOL],
               tool_choice: "auto",
-              audio: { input: { transcription: { model: "gpt-4o-transcribe" } } },
+              audio: { input: voiceInputSettings(awardName ? [awardName] : []) },
             },
           }),
         );

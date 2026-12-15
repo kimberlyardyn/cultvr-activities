@@ -36,6 +36,7 @@ import {
   TOOL_META,
   type AgentToolName,
 } from "@/lib/agent/tools";
+import { isHintEcho } from "@/lib/voice-input";
 import { toggleTask } from "@/app/dashboard/actions";
 import { ResumeImportModal } from "@/components/activities-tab";
 import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
@@ -190,8 +191,12 @@ function scriptOf(text: string) {
   return "latin";
 }
 
-/** A few words in a script the student hasn't used before: likely noise. */
+/**
+ * Likely noise, not the student: speech-to-text repeating its hint back, or a
+ * few words in a script the student hasn't used before.
+ */
 function isStrayTranscript(text: string, history: ChatMessage[]) {
+  if (isHintEcho(text)) return true;
   const script = scriptOf(text);
   if (script === "latin") return false;
   const trimmed = text.trim();

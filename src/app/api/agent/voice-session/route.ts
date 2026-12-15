@@ -13,13 +13,13 @@ import { rateLimit } from "@/lib/rate-limit";
 import { buildStudentSessionContext, formatStudentContextForPrompt } from "@/lib/student-context";
 import { createClient } from "@/lib/supabase/server";
 import { logRouteError } from "@/lib/error-log";
+import { studentVoiceWords, voiceInputSettings } from "@/lib/voice-input";
 
 /**
  * Starts a live, speech-to-speech conversation with the agent's coach.
  *
- * The realtime model does the talking, so replies start almost as soon as the
- * student stops (it hears pauses and "um"s instead of waiting for a fixed
- * silence). The regular agent keeps working in the background after each
+ * The realtime model does the talking, so replies start soon after the student
+ * stops (see voice-input.ts for how it listens in a noisy room). The regular agent keeps working in the background after each
  * exchange: it puts up save cards and saves the conversation, and it answers
  * lookups the coach hands over with the consult_agent tool.
  *
@@ -77,6 +77,7 @@ How you talk:
 - 1-3 short spoken sentences per turn (under about 50 words), then ONE question or invitation so they know it's their turn. Never ask two questions in one turn.
 - Plain speech: no lists, markdown, symbols, links, or reading out web addresses or dates digit by digit.
 - If what they said sounds garbled, cut off, or doesn't make sense, say so kindly and ask them to say it again. Don't guess, and don't repeat a garbled word back as if it were real.
+- There may be a TV, music, or other people in the background. Only answer the student talking to you. If what you just heard sounds like background (a TV or video, a song, someone else's conversation) rather than the student, don't answer it or treat it as theirs: pick up where you left off in a few words.
 - If they pause mid-thought, give them room. If they interrupt you, stop and follow them.
 - When they're done (thanks, bye, that's all), ask whether they'd like to save what you covered; if yes, say the cards will appear on their screen.`;
 
@@ -95,6 +96,7 @@ export async function POST(request: Request) {
   let context = "";
   let adminInstructions = "";
   let noActivities = false;
+  let studentWords: string[] = [];
   if (hasSupabaseEnv()) {
     const supabase = await createClient();
     const {
@@ -110,6 +112,7 @@ export async function POST(request: Request) {
     context = formatStudentContextForPrompt(studentContext);
     adminInstructions = studentContext.adminInstructions;
     noActivities = !studentContext.activities.length;
+    studentWords = studentVoiceWords(studentContext);
   }
 
   const conversation = messages
@@ -147,13 +150,7 @@ export async function POST(request: Request) {
         tools: [CONSULT_TOOL],
         tool_choice: "auto",
         audio: {
-          input: {
-            noise_reduction: { type: "near_field" },
-            transcription: { model: "gpt-4o-transcribe" },
-            // Waits for the student to finish a thought (not a fixed silence),
-            // and lets them interrupt the coach by talking.
-            turn_detection: { type: "semantic_vad", eagerness: "auto" },
-          },
+          input: voiceInputSettings(studentWords),
           output: { voice: COACH_REALTIME_VOICE },
         },
       },
