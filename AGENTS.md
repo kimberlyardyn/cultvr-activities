@@ -21,5 +21,11 @@ Run before handing off changes:
 
 ```bash
 pnpm lint
+pnpm test       # unit tests (Vitest, tests/unit)
 pnpm build
+pnpm test:e2e   # browser tests (Playwright, tests/e2e): sign in, profile setup, saving a card
 ```
+
+The browser tests run a production build against a stand-in Supabase
+(`tests/e2e/mock-supabase.mjs`) with no OpenAI key; agent replies are faked in
+each test. GitHub Actions runs all of these on every pull request.

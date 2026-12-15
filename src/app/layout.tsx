@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google";
 
+import { ErrorReporter } from "@/components/error-reporter";
 import { GoogleAnalytics } from "@/components/google-analytics";
 import { Toaster } from "@/components/toast";
 import "./globals.css";
@@ -40,6 +41,7 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col">
         <GoogleAnalytics />
+        <ErrorReporter />
         {children}
         <Toaster />
       </body>

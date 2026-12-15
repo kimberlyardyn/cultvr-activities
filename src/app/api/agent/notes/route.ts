@@ -10,6 +10,7 @@ import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { getOpenAI } from "@/lib/openai";
 import { rateLimit } from "@/lib/rate-limit";
 import { createClient } from "@/lib/supabase/server";
+import { logRouteError } from "@/lib/error-log";
 
 export const maxDuration = 30;
 
@@ -104,6 +105,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ notes: sanitizeProfileNotes(JSON.parse(response.output_text || "{}")) });
   } catch (e) {
     console.error("Profile notes failed:", e);
+    await logRouteError("/api/agent/notes", e);
     return NextResponse.json({ error: "Couldn't update notes." }, { status: 500 });
   }
 }

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rate-limit";
+import { logRouteError } from "@/lib/error-log";
 
 export const runtime = "nodejs";
 
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
   if (!res.ok) {
     const detail = await res.text();
     console.error("Transcription failed:", detail);
+    await logRouteError("/api/transcribe", new Error(`Transcription failed (${res.status}): ${detail.slice(0, 300)}`));
     return NextResponse.json(
       { error: "Transcription failed. Please try again." },
       { status: 502 },

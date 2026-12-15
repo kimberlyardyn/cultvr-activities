@@ -6,6 +6,7 @@ import { digestThread } from "@/lib/agent/digest";
 import { hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { rateLimit } from "@/lib/rate-limit";
 import { createClient } from "@/lib/supabase/server";
+import { logRouteError } from "@/lib/error-log";
 
 export const maxDuration = 60;
 
@@ -42,6 +43,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ added: result.added, suggested: result.suggested, skipped: result.skipped });
   } catch (e) {
     console.error("Digest failed:", e);
+    await logRouteError("/api/agent/digest", e, user.id);
     return NextResponse.json({ error: "Couldn't review the conversation." }, { status: 500 });
   }
 }
