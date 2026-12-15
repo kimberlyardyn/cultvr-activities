@@ -2,7 +2,8 @@
 // tests run without touching the real project. It keeps rows in memory.
 //
 //   POST /__reset   empty every table
-//   GET  /__state   every table, as JSON (tests check what was saved)
+//   GET  /__state   every table, as JSON (tests check what was saved), and
+//                   how many times a sign-in was renewed
 //
 // Sign in with any email and the password "right-password".
 import { randomUUID } from "node:crypto";
@@ -14,10 +15,16 @@ const USER_ID = "00000000-0000-4000-8000-000000000001";
 
 let tables = {};
 let users = {};
+// Refresh tokens, like Supabase: each works once (a reuse within 10 seconds
+// gets the token that replaced it; later reuse is refused).
+let refreshTokens = {};
+let refreshCount = 0;
 
 function reset() {
   tables = {};
   users = {};
+  refreshTokens = {};
+  refreshCount = 0;
 }
 reset();
 
@@ -60,9 +67,29 @@ function session(user) {
     token_type: "bearer",
     expires_in: 3600,
     expires_at: now + 3600,
-    refresh_token: `refresh-${user.email}`,
+    refresh_token: issueRefreshToken(user.email),
     user,
   };
+}
+
+function issueRefreshToken(email) {
+  const token = `refresh-${randomUUID()}`;
+  refreshTokens[token] = { email, usedAt: null, replacedBy: null };
+  return token;
+}
+
+function refresh(token) {
+  const record = refreshTokens[token];
+  if (!record) return null;
+  if (record.usedAt) {
+    if (Date.now() - record.usedAt > 10_000) return null;
+    return { ...session(users[record.email]), refresh_token: record.replacedBy };
+  }
+  refreshCount += 1;
+  const next = session(users[record.email]);
+  record.usedAt = Date.now();
+  record.replacedBy = next.refresh_token;
+  return next;
 }
 
 function userFromToken(header) {
@@ -121,9 +148,15 @@ async function auth(req, res, url) {
       return send(res, 200, session(userFor(String(body.email).toLowerCase())));
     }
     if (grant === "refresh_token") {
-      const email = String(body.refresh_token ?? "").replace(/^refresh-/, "");
-      if (!users[email]) return send(res, 400, { code: "refresh_token_not_found", msg: "Invalid Refresh Token" });
-      return send(res, 200, session(users[email]));
+      const next = refresh(String(body.refresh_token ?? ""));
+      if (!next) {
+        return send(res, 400, {
+          code: "refresh_token_already_used",
+          error_code: "refresh_token_already_used",
+          msg: "Invalid Refresh Token: Already Used",
+        });
+      }
+      return send(res, 200, next);
     }
   }
   if (path === "/user" && req.method === "GET") {
@@ -312,7 +345,7 @@ const server = http.createServer(async (req, res) => {
       reset();
       return send(res, 200, { ok: true });
     }
-    if (url.pathname === "/__state") return send(res, 200, { tables, users });
+    if (url.pathname === "/__state") return send(res, 200, { tables, users, refreshCount });
     if (url.pathname.startsWith("/auth/v1")) return await auth(req, res, url);
     if (url.pathname.startsWith("/rest/v1/")) return await rest(req, res, url);
     if (url.pathname.startsWith("/storage/v1")) return send(res, 200, []);

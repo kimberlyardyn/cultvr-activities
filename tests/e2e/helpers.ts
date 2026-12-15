@@ -58,3 +58,9 @@ export async function sendChat(page: Page, text: string) {
 }
 
 export { expect };
+
+/** How many times a sign-in has been renewed with a refresh token. */
+export async function refreshCount(): Promise<number> {
+  const res = await fetch(`${SUPABASE}/__state`);
+  return ((await res.json()) as { refreshCount: number }).refreshCount;
+}
