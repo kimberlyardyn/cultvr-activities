@@ -9,7 +9,7 @@ export const PROFILE_NOTE_SECTIONS = [
   { key: "basics", label: "Basics", hint: "Grade, school, where you live" },
   { key: "academics", label: "Academic direction", hint: "Favorite classes, possible majors" },
   { key: "interests", label: "Interests right now", hint: "Hobbies, talents, what you're into" },
-  { key: "activities", label: "Activities", hint: "Clubs, sports, jobs, family responsibilities" },
+  { key: "activities", label: "Activities", hint: "Clubs, sports, jobs, family responsibilities, awards" },
   { key: "background", label: "Background", hint: "Anything you choose to share" },
   { key: "ideas", label: "Ideas & next steps", hint: "Things to try or build" },
 ] as const;

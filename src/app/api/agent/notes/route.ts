@@ -58,10 +58,10 @@ ${PROFILE_NOTE_SECTIONS.map((s) => `- ${s.key} (${s.label}): ${s.hint}`).join("\
 Return the full updated notes:
 - Start from the current notes and keep them. Later statements win: if the student corrects something (e.g. "actually I'm in 10th grade") or asks to change or remove a note, fix or drop that note, and never add a removed note back later.
 - Add only what the STUDENT said or clearly confirmed. Never add the coach's suggestions or questions as facts, and never invent or infer details.
-- Each note is a short phrase of 2-8 words in the student's own terms, e.g. "11th grade", "Lincoln High, public", "Austin, TX", "Loves biology", "Robotics team, builds drive train". One idea per note.
-- One note per activity in activities; fold new details into that activity's note instead of adding another.
+- Each note is a short phrase of 2-8 words in the student's own terms, e.g. "11th grade", "Lincoln High, public", "Austin, TX", "Loves biology". One idea per note; an activity note can run to about 12 words.
+- ONE note per activity or award in activities (awards and honors go there too): combine its details into that one note, e.g. "Varsity soccer captain, 12 hrs/wk", "Robotics: built drivetrain, regional semis". Fold new details into it instead of adding another note, and never spread one activity's details across other sections. If the current notes already split one activity over several notes, merge them into one. Wrong: "Varsity soccer captain", "Played since 9th grade", "Fall season" as three notes. Right: "Varsity soccer since 9th, captain, fall". Put each fact in one section only (e.g. a family job goes in activities, not also in background).
 - background: only what the student chose to share, in their words.
-- ideas: things the student wants to try, build, or work toward, including goals.
+- ideas: things the student wants to try, build, or work toward, including goals; not what they want to do in this chat (e.g. "fill out activities").
 - At most ${MAX_NOTES_PER_SECTION} notes per section; keep the most useful. Leave a section empty if nothing fits.
 - Write the notes in English unless the student is speaking another language.`;
 
