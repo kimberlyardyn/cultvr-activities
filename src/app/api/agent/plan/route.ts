@@ -4,6 +4,7 @@ import { runBrain } from "@/lib/agent/brain";
 import { hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { rateLimit } from "@/lib/rate-limit";
 import { createClient } from "@/lib/supabase/server";
+import { logRouteError } from "@/lib/error-log";
 
 export const maxDuration = 60;
 
@@ -24,6 +25,7 @@ export async function POST() {
     return NextResponse.json({ plan });
   } catch (e) {
     console.error("Planner failed:", e);
+    await logRouteError("/api/agent/plan", e, user.id);
     return NextResponse.json({ error: "Couldn't plan your day right now." }, { status: 500 });
   }
 }

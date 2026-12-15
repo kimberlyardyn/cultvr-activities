@@ -255,6 +255,12 @@ export function AdminInstructionsSection() {
       </summary>
 
       <div className="mt-3 grid gap-3">
+        <a
+          className="inline-flex w-fit items-center rounded-lg border border-[color:var(--almanac-rule)] px-3 py-1.5 text-[0.75rem] font-medium text-[color:var(--almanac-ink)] transition hover:bg-[color:var(--almanac-paper-deep)]"
+          href="/admin"
+        >
+          Student progress and errors →
+        </a>
         <p className="text-[0.72rem] leading-5 text-[color:var(--almanac-ink-soft)]">
           Core guidance is sent to every student&rsquo;s AI. Playbooks are loaded only when the
           conversation is about their topic, or in the guided sessions you attach them to.

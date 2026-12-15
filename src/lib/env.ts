@@ -24,6 +24,15 @@ export const env = {
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean),
+  // Error emails (optional): a Resend API key turns them on. They go to
+  // ALERT_EMAILS (comma-separated), or the admin emails if that isn't set.
+  resendApiKey: process.env.RESEND_API_KEY ?? "",
+  alertEmails: (process.env.ALERT_EMAILS ?? "")
+    .split(",")
+    .map((email) => email.trim())
+    .filter(Boolean),
+  // Resend's shared test sender only delivers to the Resend account's own email.
+  alertFrom: process.env.ALERT_FROM ?? "Cultivr alerts <onboarding@resend.dev>",
 };
 
 export function hasSupabaseEnv() {

@@ -5,6 +5,7 @@ import { refreshInsightsForUser } from "@/lib/agent/insights";
 import { indexWorkspaceForUser } from "@/lib/agent/workspace-index";
 import { env, hasOpenAIEnv } from "@/lib/env";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { logRouteError } from "@/lib/error-log";
 
 /**
  * Agent background job — triggered daily by Vercel Cron (see vercel.json).
@@ -34,6 +35,7 @@ export async function GET(request: Request) {
     .select("id")
     .limit(MAX_USERS_PER_RUN);
   if (error) {
+    await logRouteError("/api/agent/jobs", new Error(`Daily agent job failed: ${error.message}`));
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 

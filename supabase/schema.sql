@@ -788,3 +788,21 @@ alter table public.agent_plans enable row level security;
 drop policy if exists "agent_plans_all_own" on public.agent_plans;
 create policy "agent_plans_all_own" on public.agent_plans for all
 using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Errors students hit (server and browser), for the admin page and email
+-- alerts (migrations/025_app_errors.sql). Only the service key uses it.
+create table if not exists public.app_errors (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  source text not null check (source in ('server', 'browser')),
+  message text not null,
+  detail text,
+  path text,
+  user_id uuid references auth.users(id) on delete set null,
+  alerted boolean not null default false
+);
+
+create index if not exists app_errors_created_at_idx on public.app_errors (created_at desc);
+
+-- Row level security with no policies: students can't read or write it.
+alter table public.app_errors enable row level security;

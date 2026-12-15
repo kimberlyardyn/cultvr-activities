@@ -6,6 +6,7 @@ import { COACH_VOICE, COACH_VOICE_STYLE, ttsSupportsStyle } from "@/lib/agent/vo
 import { getOpenAI } from "@/lib/openai";
 import { createClient } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rate-limit";
+import { logRouteError } from "@/lib/error-log";
 
 export const runtime = "nodejs";
 
@@ -71,6 +72,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Agent speech failed:", error);
+    await logRouteError("/api/agent/speak", error);
     return NextResponse.json({ error: "Could not generate speech." }, { status: 502 });
   }
 }

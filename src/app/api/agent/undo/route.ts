@@ -5,6 +5,7 @@ import { z } from "zod";
 import { applyUndo, type UndoSpec } from "@/lib/agent/actions";
 import { hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { logRouteError } from "@/lib/error-log";
 
 const schema = z.object({ id: z.string().uuid() });
 
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
   try {
     await applyUndo(supabase, user.id, row.undo as UndoSpec);
   } catch (e) {
+    await logRouteError("/api/agent/undo", e, user.id);
     return NextResponse.json({ error: e instanceof Error ? e.message : "Couldn't undo that." }, { status: 500 });
   }
   await supabase.from("agent_actions").update({ status: "undone" }).eq("id", row.id).eq("user_id", user.id);

@@ -12,6 +12,7 @@ import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { rateLimit } from "@/lib/rate-limit";
 import { buildStudentSessionContext, formatStudentContextForPrompt } from "@/lib/student-context";
 import { createClient } from "@/lib/supabase/server";
+import { logRouteError } from "@/lib/error-log";
 
 /**
  * Starts a live, speech-to-speech conversation with the agent's coach.
@@ -160,7 +161,9 @@ export async function POST(request: Request) {
   });
 
   if (!response.ok) {
-    console.error("Live voice session failed:", response.status, (await response.text()).slice(0, 500));
+    const detail = (await response.text()).slice(0, 500);
+    console.error("Live voice session failed:", response.status, detail);
+    await logRouteError("/api/agent/voice-session", new Error(`Live voice failed (${response.status}): ${detail.slice(0, 300)}`));
     return NextResponse.json({ error: "Live voice is unavailable right now." }, { status: 502 });
   }
 
