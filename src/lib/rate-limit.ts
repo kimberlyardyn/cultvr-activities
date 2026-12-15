@@ -34,6 +34,11 @@ const RULES = {
     { limit: 6, seconds: 60 },
     { limit: 60, seconds: 86_400 },
   ],
+  // Live (speech-to-speech) agent voice: one per start or resume.
+  agent_voice: [
+    { limit: 10, seconds: 60 },
+    { limit: 120, seconds: 86_400 },
+  ],
   digest: [
     { limit: 6, seconds: 60 },
     { limit: 40, seconds: 86_400 },

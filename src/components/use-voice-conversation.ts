@@ -17,7 +17,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * in"), the agent stops and listens.
  */
 
-export type VoicePhase = "off" | "listening" | "hearing" | "thinking" | "speaking";
+// "connecting" is only used by the live (speech-to-speech) voice.
+export type VoicePhase = "off" | "connecting" | "listening" | "hearing" | "thinking" | "speaking";
 
 const SPEECH_RMS = 0.025; // minimum volume we ever treat as speech
 // Background sound (music, a fan, a TV): each turn first measures the room for
