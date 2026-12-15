@@ -220,7 +220,7 @@ export const WRITE_TOOLS = [
         current_priority: {
           type: "string",
           enum: [...CURRENT_PRIORITY_VALUES],
-          description: "What they're focused on right now.",
+          description: "What they're focused on right now. Only if the student said so; otherwise leave it out.",
         },
         reason: reasonParam,
       },

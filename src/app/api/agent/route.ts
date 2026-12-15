@@ -4,12 +4,26 @@ import { z } from "zod";
 
 import {
   ADAPTIVE_COACHING_RULES,
+  ALREADY_NUDGED,
   LANGUAGE_RULES,
   NO_ACTIVITIES_HINT,
   PROFILE_SETUP_INSTRUCTIONS,
   WRAP_UP_INSTRUCTIONS,
   sessionModeInstructions,
 } from "@/lib/agent/coaching";
+import {
+  asksToSave,
+  claimsCard,
+  duplicateOf,
+  mentionsFocus,
+  mentionsTime,
+  sameAsProfile,
+  sharesAboutSelf,
+  savedItems,
+  saysDone,
+  tidyCardArgs,
+} from "@/lib/agent/card-guards";
+import { routePlaybooks } from "@/lib/agent/playbook-router";
 import { AGENT_TOOLS, isAgentToolName, summarizeAction, toolArgSchemas } from "@/lib/agent/tools";
 import {
   listPlaybooks,
@@ -39,6 +53,26 @@ const MAX_STEPS = 4;
 const WEB_SEARCH_DAILY_LIMIT = 10;
 // At most this many searches in one agent message.
 const MAX_SEARCHES_PER_MESSAGE = 3;
+
+/**
+ * Today's date where the student is, and the school year it falls in, so the
+ * agent can work out dates ("since 9th grade") and pick due dates.
+ */
+function studentToday(tzOffsetMinutes: number) {
+  const local = new Date(Date.now() - tzOffsetMinutes * 60_000);
+  const year = local.getUTCFullYear();
+  const startYear = local.getUTCMonth() >= 7 ? year : year - 1;
+  const day = local.toLocaleDateString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `Today is ${day} (${local.toISOString().slice(0, 10)}). The school year is ${startYear}-${String(
+    (startYear + 1) % 100,
+  ).padStart(2, "0")}, which began in August ${startYear}. Graduating classes: 12th grade ${startYear + 1}, 11th ${startYear + 2}, 10th ${startYear + 3}, 9th ${startYear + 4}. Work out dates from this (e.g. an 11th grader's 9th grade began in August ${startYear - 2}).`;
+}
 
 /** Midnight in the student's time zone (offset from getTimezoneOffset()), as ISO. */
 function startOfStudentDay(tzOffsetMinutes: number) {
@@ -138,10 +172,13 @@ Rules:
 - Never say you changed, updated, saved, or removed anything unless you called the tool that does it in this turn. To change a card already on screen, call revise_pending_proposal.
 - Propose at most 3 actions in a turn (except when wrapping up), and never duplicate something that already exists or that the student already approved in this chat.
 - Everything you propose appears right here in this chat as a card the student can preview and approve, and once approved it shows up here too. Never tell them to go find it elsewhere in the app or to "check your workspace"; say it's right below.
-- When you ask what they would like to work on, offer a short menu that includes goal setting, e.g. college applications, activities, essays, setting goals for yourself, or something else.
+- A card exists only if you call its tool in this reply. Once you have what you need for something worth saving (or the student asks to save it), call the tool in that same reply. Never say you'll make a card later, and never talk about something as saved or "got it" unless its card exists or they approved it.
+- Card details: fill in only what the student told you or what follows directly from it (e.g. a start year from "since 9th grade"). Leave other fields out rather than guessing: no made-up dates, hours, weeks, categories, or focus. If they don't know a detail, leave it out and still make the card. Don't make notes that only restate profile details or list what's missing.
+- Ask at most ONE question per reply, at the end. Follow the student's lead; offer a menu only when they haven't said what they want, and keep it to 2-4 short options (include goal setting, e.g. college applications, activities, essays, setting goals for yourself, or something else).
+- If the student is just saying thanks or goodbye, reply briefly; never repeat an earlier message.
 - When the student signals they are done (thanks, bye, that's all), before saying goodbye ask whether they'd like to save what you covered. If they say yes, propose every concrete thing worth keeping from the conversation that isn't already saved.
 - If you lack the context to be specific, search first; if it's still missing, ask instead of inventing details.
-- You can search the web with web_search. When the student asks about real-world opportunities or resources (nonprofits, volunteering, programs, summer programs, internships, scholarships, competitions, colleges' requirements or deadlines), look them up and give 3-5 real, current options: the name, one line on what it is and why it fits them, and any deadline or eligibility you found. Never hand them a note that just tells them to go research it themselves. Prefer official and reputable sources, and don't invent organizations, details, or deadlines. Links are shown to the student automatically below your reply, so don't paste URLs. If they want to keep any, propose a create_note listing them with their links, or a create_task for a concrete next step.
+- You can search the web with web_search. When the student asks about real-world opportunities or resources (nonprofits, volunteering, programs, summer programs, internships, scholarships, competitions, colleges' requirements or deadlines), look them up and give 3-5 real, current options: the name, one line on what it is and why it fits them, and any deadline or eligibility you found. Never hand them a note that just tells them to go research it themselves. Prefer official and reputable sources, and don't invent organizations, details, or deadlines. Before listing options, check each one fits what they asked (place, grade or age, eligibility, dates): leave out ones that don't, or say plainly why one is included anyway. Search only when they ask about the outside world or your answer depends on current facts; never for the student's own activities, school, or other personal details, and never for general advice like how to write an activity description. Links are shown to the student automatically below your reply, so don't paste URLs. If they want to keep any, propose a create_note listing them with their links, or a create_task for a concrete next step.
 - Keep your written reply warm, concrete, and under about 140 words: briefly say what you found and what you are proposing. The proposal cards carry the details.`;
 
 // Handled here, not by the execute route: the client approves these cards
@@ -187,6 +224,12 @@ const REVISE_PENDING_TOOL = {
 } as const;
 
 type Source = { url: string; title: string };
+
+const CARD_RETRY = `Check your reply before it's sent: no card was made this turn (a card exists only when you call its tool), but your reply says a card is ready, or the student asked to save something. If they described something concrete worth saving that isn't already saved or on screen, call the matching tool now, using only details they gave. Otherwise, rewrite your reply so it doesn't say a card is ready or saved: ask for the one missing detail, or, if it's already saved (see their "(I approved these…" messages or their workspace), say so. Then give your final reply to the student.`;
+
+const PROFILE_RETRY = `Check your reply before it's sent: the student just shared interests or background, and no profile card has them. If any of it isn't already on their profile, call update_profile now with only what they said (interests as a short list; background in their words), then give your reply, mentioning the card in a few words. If it's all already saved, send your reply as it is.`;
+
+const REPEAT_RETRY = `Check your reply before it's sent: it repeats your previous message word for word. Reply to what the student just said instead, briefly and without repeating yourself.`;
 
 /**
  * Live voice: the coach's reply arrives with any looked-up links appended as
@@ -294,11 +337,45 @@ export async function POST(request: Request) {
   let tasksIndex = "";
   let goalsIndex = "";
   let noActivities = false;
+  // Their saved profile details, so a profile card never just repeats them.
+  let currentProfile: Record<string, unknown> = {};
+  // Each goal's status and date, so a goal card always changes something.
+  let goalStates = new Map<string, { status: string; target_date: string | null }>();
+  // Activities an update card can point at.
+  let activityIds = new Set<string>();
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
   let isAdmin = false;
   // Started early so it loads alongside the student's context.
   let playbooksPromise: Promise<PlaybookMeta[]> = Promise.resolve([]);
+
+  // The latest exchange: the student's last message and the coach line before it.
+  const turns = parsed.data.messages;
+  let lastStudent = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i].role === "user" && !turns[i].content.startsWith("(I approved these")) {
+      lastStudent = i;
+      break;
+    }
+  }
+  const latestExchange =
+    lastStudent >= 0
+      ? {
+          student: turns[lastStudent].content,
+          coach: turns
+            .slice(0, lastStudent)
+            .reverse()
+            .find((m) => m.role === "assistant")?.content,
+        }
+      : null;
+  // Which counselor playbooks fit this exchange (runs while the context loads).
+  let playbookRoute: Promise<string[]> = Promise.resolve([]);
+  const startPlaybookRoute = (list: Promise<PlaybookMeta[]>) =>
+    latestExchange && !parsed.data.wrapUp
+      ? list.then((all) =>
+          routePlaybooks(getOpenAI(), env.openaiModel, all, latestExchange, parsed.data.activePlaybooks ?? []),
+        )
+      : Promise.resolve<string[]>([]);
 
   if (hasSupabaseEnv()) {
     supabase = await createClient();
@@ -311,6 +388,7 @@ export async function POST(request: Request) {
     }
     // Independent lookups run together to keep voice replies quick.
     playbooksPromise = listPlaybooks(supabase);
+    playbookRoute = startPlaybookRoute(playbooksPromise);
     const [limited, studentContext] = await Promise.all([
       rateLimit(user.id, "agent"),
       buildStudentSessionContext(supabase, user.id),
@@ -322,6 +400,9 @@ export async function POST(request: Request) {
     context = formatStudentContextForPrompt(studentContext) || context;
     adminInstructions = studentContext.adminInstructions;
     noActivities = !studentContext.activities.length;
+    currentProfile = studentContext.profile ?? {};
+    goalStates = new Map(studentContext.goals.map((g) => [g.id, { status: g.status, target_date: g.target_date }]));
+    activityIds = new Set(studentContext.activities.map((a) => a.id));
     tasksIndex = studentContext.tasks
       .filter((t) => t.status !== "done")
       .slice(0, 15)
@@ -361,6 +442,38 @@ export async function POST(request: Request) {
 
   const openai = getOpenAI();
   const pending = parsed.data.pending ?? [];
+  // What the student saved during this conversation (cards never repeat these).
+  const savedSoFar = savedItems(parsed.data.messages);
+  // The empty-activities nudge comes up once, and not while they're adding some.
+  const activitiesNudged = parsed.data.messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      /\bactivit(y|ies)\b[^?!]{0,80}\bempty\b|no activities (saved|yet)|(don['’]t|do not) have any activities/i.test(m.content),
+  );
+  // Everything the student typed, and whether they just tapped to save cards
+  // (then "save it" means what they just saved).
+  const studentTexts = parsed.data.messages
+    .filter((m) => m.role === "user" && !m.content.startsWith("(I approved these"))
+    .map((m) => m.content);
+  const lastAssistant = parsed.data.messages.map((m) => m.role).lastIndexOf("assistant");
+  const justSavedText = parsed.data.messages
+    .slice(lastAssistant + 1)
+    .filter((m) => m.role === "user" && m.content.startsWith("(I approved these"))
+    .map((m) => m.content.replace(/^\(I approved these and they're saved: /, "").replace(/\)$/, ""))
+    .join("; ");
+  const justSaved = Boolean(justSavedText);
+  // Profile setup: task cards only when they're heading off or ask for a reminder.
+  const leaving = /\b(hurry|gotta go|got to go|have to go|need to go|leaving|stop|later|bye|no time|busy|remind|reminder|task)\b/i.test(
+    latestExchange?.student ?? "",
+  );
+  // During profile setup the web is searched only when they ask about the outside world.
+  const searchAllowed =
+    !parsed.data.onboarding ||
+    /\b(find (me |us )?(some|any|a few|real|good|programs?|options?|opportunit)|look (it |that |this |them )?up|search|google|programs?|internships?|scholarships?|competitions?|camps?|deadlines?|requirements?|opportunit(y|ies)|nonprofits?)\b/i.test(
+      latestExchange?.student ?? "",
+    );
+  const addingActivities =
+    pending.some((p) => p.tool === "create_activity") || savedSoFar.some((s) => s.tool === "create_activity");
   const pendingIds = new Set(pending.map((p) => p.id));
   // Coaching playbooks: the agent sees the catalog and loads full text only when
   // the conversation calls for it. Ones already in use stay loaded, and a guided
@@ -370,13 +483,15 @@ export async function POST(request: Request) {
   const preloadIds = [
     ...playbooksForSession(playbooks, parsed.data.session?.label).map((p) => p.id),
     ...(parsed.data.activePlaybooks ?? []).filter((id) => playbookById.has(id)),
+    // Picked for this exchange; listed last so they're kept.
+    ...(await playbookRoute).filter((id) => playbookById.has(id)),
   ]
     .filter((id, i, all) => all.indexOf(id) === i)
     .slice(-3);
   // Load preloaded playbooks and reserve today's web searches at the same time.
   const [preloaded, reservation] = await Promise.all([
     supabase ? loadPlaybookContent(supabase, preloadIds) : Promise.resolve([]),
-    supabase && userId && parsed.data.mode !== "observe"
+    supabase && userId && parsed.data.mode !== "observe" && searchAllowed
       ? reserveSearches(
           supabase,
           userId,
@@ -387,7 +502,7 @@ export async function POST(request: Request) {
       : Promise.resolve<SearchReservation>({
           left: WEB_SEARCH_DAILY_LIMIT,
           // Observing only proposes cards; it never searches the web.
-          budget: parsed.data.mode === "observe" ? 0 : MAX_SEARCHES_PER_MESSAGE,
+          budget: parsed.data.mode === "observe" || !searchAllowed ? 0 : MAX_SEARCHES_PER_MESSAGE,
           settle: async () => {},
         }),
   ]);
@@ -453,8 +568,9 @@ export async function POST(request: Request) {
       throw error;
     }
   };
-  const searchNote =
-    reservation.budget > 0
+  const searchNote = !searchAllowed
+    ? ""
+    : reservation.budget > 0
       ? `\n\nWeb searches left today: ${searchesLeft} of ${WEB_SEARCH_DAILY_LIMIT}. Search only when the question really needs current, real-world information, and cover related lookups in one search.`
       : searchesLeft > 0
         ? `\n\nWeb search is unavailable right now. If the student asks you to look something up, say you can't search at the moment; you may mention well-known options from general knowledge, clearly saying they aren't freshly checked, and never invent details or deadlines.`
@@ -479,13 +595,18 @@ export async function POST(request: Request) {
           (parsed.data.wrapUp ? WRAP_UP_INSTRUCTIONS : "") +
           (parsed.data.onboarding
             ? PROFILE_SETUP_INSTRUCTIONS
-            : noActivities && !parsed.data.session
+            : noActivities && !parsed.data.session && !activitiesNudged && !addingActivities
               ? NO_ACTIVITIES_HINT
-              : "") +
+              : noActivities && activitiesNudged && !addingActivities
+                ? ALREADY_NUDGED
+                : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
           (parsed.data.mode === "observe" ? OBSERVE_INSTRUCTIONS : "") +
           (parsed.data.mode === "consult" ? CONSULT_INSTRUCTIONS : "") +
           (parsed.data.mode === "observe" ? "" : searchNote) +
+          (justSaved
+            ? `\n\nThe student just tapped to save: ${justSavedText.slice(0, 600)}. If they now ask you to save "it" or "that", tell them it's saved; don't offer it again.`
+            : "") +
           (adminInstructions
             ? `\n\nAdministrator guidance you must follow:\n${adminInstructions}`
             : "") +
@@ -494,6 +615,7 @@ export async function POST(request: Request) {
       {
         role: "user",
         content:
+          `${studentToday(parsed.data.tzOffset ?? 0)}\n\n` +
           `Student workspace context:\n${context}\n\n` +
           `Activities you can improve with update_activity (use the exact id in brackets):\n${editableIndex || "none yet"}\n\n` +
           `Open tasks (use the exact id with complete_task):\n${tasksIndex || "none"}\n\n` +
@@ -531,6 +653,32 @@ export async function POST(request: Request) {
     }
   };
   noteSearches(response);
+
+  // Safety net: the reply says a card is ready, or the student asked to save
+  // something, yet no card was made (seen with simulated students). The model
+  // gets one retry to make the card or fix its reply.
+  let retriedCards = false;
+  const sameText = (a = "", b = "") => {
+    const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return Boolean(norm(a)) && norm(a) === norm(b);
+  };
+  const repeatsLast = () => sameText(message, latestExchange?.coach);
+  // Profile setup: they shared interests or background, but no profile card has them.
+  const missedProfile = () =>
+    Boolean(parsed.data.onboarding) &&
+    !justSaved &&
+    !proposals.length &&
+    !asksToSave(latestExchange?.student ?? "") &&
+    !revised.size &&
+    sharesAboutSelf(latestExchange?.student ?? "") &&
+    !pending.some((p) => p.tool === "update_profile" && (p.args?.interests || p.args?.background));
+  const needsCardRetry = () =>
+    parsed.data.mode !== "consult" &&
+    !proposals.length &&
+    !revised.size &&
+    !approveIds.length &&
+    (claimsCard(message) ||
+      (!pending.length && !justSaved && Boolean(latestExchange && asksToSave(latestExchange.student))));
 
   // Orchestration loop: execute read tools, collect write proposals, and feed
   // every tool result back until the model answers in plain text.
@@ -589,6 +737,10 @@ export async function POST(request: Request) {
         output = approveIds.length
           ? `Saving ${approveIds.length} card(s) now. Confirm briefly that they're being saved.`
           : "None of those ids are pending. Ask the student which card they mean.";
+      } else if (item.name === "complete_task" && !saysDone(latestExchange?.student ?? "")) {
+        // Seen with simulated students: tasks marked done that the student never mentioned.
+        output =
+          "Skipped (internal; don't mention it to the student): they haven't said they finished this task. Only mark a task done when they tell you it's finished.";
       } else if (isAgentToolName(item.name) && tierOf(item.name) === "auto") {
         // Low-risk and reversible: do it now, log it with an undo recipe.
         if (!supabase || !userId) {
@@ -628,18 +780,67 @@ export async function POST(request: Request) {
           }
         }
       } else if (isAgentToolName(item.name)) {
-        const key = `${item.name}:${JSON.stringify(args)}`;
-        if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
+        // Drop details the student never gave (the model tends to fill these in).
+        const cardArgs = tidyCardArgs(item.name, args, {
+          focusSaid: mentionsFocus(studentTexts),
+          timeSaid: studentTexts.some(mentionsTime),
+        });
+        const key = `${item.name}:${JSON.stringify(cardArgs)}`;
+        const duplicate =
+          item.name === "update_profile" && sameAsProfile(cardArgs, currentProfile)
+            ? "saved"
+            : duplicateOf(item.name, cardArgs, savedSoFar, [...pending, ...proposals]);
+        const goal = item.name === "update_goal" ? goalStates.get(String(cardArgs.goal_id ?? "")) : undefined;
+        const changesNothing =
+          goal &&
+          !cardArgs.new_title &&
+          (!cardArgs.status || cardArgs.status === goal.status) &&
+          (!cardArgs.target_date || cardArgs.target_date === goal.target_date);
+        const setupFiller = parsed.data.onboarding && item.name === "create_task" && !leaving;
+        const unknownTarget =
+          (item.name === "update_activity" && !activityIds.has(String(cardArgs.activity_id ?? ""))) ||
+          (item.name === "update_goal" && !goalStates.has(String(cardArgs.goal_id ?? "")));
+        // A second profile card while one is on screen: add to that card instead.
+        const profileCard =
+          item.name === "update_profile" ? pending.find((p) => p.tool === "update_profile") : undefined;
+        const profileMerge = profileCard
+          ? {
+              ...(revised.get(profileCard.id) ?? profileCard.args ?? {}),
+              ...Object.fromEntries(Object.entries(cardArgs).filter(([k, v]) => k !== "reason" && v !== "" && v != null)),
+            }
+          : null;
+        if (unknownTarget) {
+          output =
+            "Skipped (internal; don't mention it to the student): use the exact id in brackets from the list. If it isn't listed (e.g. an award, or something not saved yet), use the matching create tool instead.";
+        } else if (changesNothing) {
+          output = "Skipped (internal; don't mention it to the student): that wouldn't change the goal.";
+        } else if (setupFiller) {
+          output =
+            "Skipped (internal; don't mention it to the student): during profile setup, a task card is only for a student who's heading off. Carry on with what you're doing together.";
+        } else if (duplicate) {
+          output =
+            duplicate === "saved"
+              ? "Skipped (internal; don't mention it to the student): they already have this saved. Don't offer it again or say a new card is ready."
+              : "Skipped (internal; don't mention it to the student): the same card is already on screen. Point to it if useful.";
+        } else if (profileCard && profileMerge && toolArgSchemas.update_profile.safeParse(profileMerge).success) {
+          revised.set(profileCard.id, profileMerge);
+          output =
+            "Added to the profile card already on screen (it updates in place and still needs their approval). Don't say it's saved.";
+        } else if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
           seen.add(key);
           proposals.push({
             id: item.call_id ?? item.id ?? crypto.randomUUID(),
             tool: item.name,
-            args,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
+            args: cardArgs,
+            reason: typeof cardArgs.reason === "string" ? cardArgs.reason : undefined,
           });
+          output =
+            "Shown to the student as a card to approve. It is NOT saved yet: say it's below to approve, never that you saved it.";
+        } else {
+          output = seen.has(key)
+            ? "Already shown above as a card; don't repeat it."
+            : "Not shown: that's enough cards for one reply. Offer the rest next time if they still fit.";
         }
-        output =
-          "Shown to the student as a proposal card awaiting their approval. It has NOT been done yet — do not say it was.";
       } else {
         output = "Unknown tool.";
       }
@@ -647,7 +848,28 @@ export async function POST(request: Request) {
       outputs.push({ type: "function_call_output", call_id: item.call_id, output });
     }
 
-    if (!outputs.length || step === MAX_STEPS - 1) break;
+    if (!outputs.length) {
+      const repeated = repeatsLast();
+      const profileMissed = !repeated && missedProfile();
+      if (!retriedCards && step < MAX_STEPS - 1 && (repeated || profileMissed || needsCardRetry())) {
+        retriedCards = true;
+        response = await createResponse({
+          model: env.openaiModel,
+          tool_choice: "auto",
+          ...searchOptions(),
+          previous_response_id: response.id,
+          input: [
+            { role: "system", content: repeated ? REPEAT_RETRY : profileMissed ? PROFILE_RETRY : CARD_RETRY },
+          ],
+        });
+        noteSearches(response);
+        const next = replyText(response);
+        if (next) message = next;
+        continue;
+      }
+      break;
+    }
+    if (step === MAX_STEPS - 1) break;
 
     response = await createResponse({
       model: env.openaiModel,
