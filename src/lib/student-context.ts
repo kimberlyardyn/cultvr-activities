@@ -46,6 +46,8 @@ export async function buildStudentSessionContext(
     collegeList,
     adminInstructions,
   ] = await Promise.all([
+    // Lists load enough rows for the agent's id lists and duplicate checks;
+    // the prompt summary below still shows only the first few of each.
     maybeSingle<StudentAdmissionsProfile>(
       supabase,
       "student_admissions_profiles",
@@ -67,28 +69,28 @@ export async function buildStudentSessionContext(
       5,
     ),
     maybeMany<Note>(supabase, "notes", "id,title,body,category,activity_id,created_at", userId, 6),
-    maybeMany<Goal>(supabase, "goals", "id,title,status,target_date,activity_id,award_id,created_at", userId, 6),
-    maybeMany<StudentTask>(supabase, "tasks", "id,title,status,due_date,created_at", userId, 8),
+    maybeMany<Goal>(supabase, "goals", "id,title,status,target_date,activity_id,award_id,created_at", userId, 20),
+    maybeMany<StudentTask>(supabase, "tasks", "id,title,status,due_date,created_at", userId, 30),
     maybeMany<Activity>(
       supabase,
       "activities",
       "id,name,role,impact,years,category,position,description,organization_description,grades,start_date,end_date,in_progress,hours_per_week,weeks_per_year,tags,sort_order,created_at",
       userId,
-      8,
+      30,
     ),
     maybeMany<Award>(
       supabase,
       "awards",
       "id,name,scope,year,organization,description,requirements,level,activity_id,tags,sort_order,created_at",
       userId,
-      8,
+      30,
     ),
     maybeMany<CollegeListEntry>(
       supabase,
       "college_list",
       "id,name,location,fit_reason,status,priority,notes,source,last_mentioned_at,created_at,updated_at",
       userId,
-      12,
+      40,
     ),
     // Students can't read this table directly (admin-only RLS), so use the
     // service key when it's configured.

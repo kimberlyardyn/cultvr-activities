@@ -24,9 +24,18 @@ const DIGEST_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["title", "due_date", "quote"],
+        required: ["title", "due_date", "quote", "outside_chat", "already_done"],
         properties: {
           title: { type: "string", description: "Short action starting with a verb, e.g. 'Email Ms. Lee about a rec letter'." },
+          outside_chat: {
+            type: "boolean",
+            description:
+              "True only for something the student will do on their own, outside this chat. False for anything they'd send, paste, upload, tell or show the coach, and for a decision to keep or leave something as it is.",
+          },
+          already_done: {
+            type: "boolean",
+            description: "True if it was already done or saved during this conversation.",
+          },
           due_date: {
             type: ["string", "null"],
             description: "YYYY-MM-DD if a time was stated or clearly implied, else null.",
@@ -41,9 +50,13 @@ const DIGEST_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["kind", "title", "due_date", "reason"],
+        required: ["kind", "title", "due_date", "reason", "outside_chat"],
         properties: {
           kind: { type: "string", enum: ["task", "goal"] },
+          outside_chat: {
+            type: "boolean",
+            description: "Same test as for commitments: true only for something the student would do on their own, outside this chat.",
+          },
           title: { type: "string" },
           due_date: { type: ["string", "null"] },
           reason: { type: "string", description: "One sentence tied to the conversation." },
@@ -71,10 +84,22 @@ const DIGEST_SCHEMA = {
 } as const;
 
 type DigestOutput = {
-  commitments: Array<{ title: string; due_date: string | null; quote: string }>;
-  ideas: Array<{ kind: "task" | "goal"; title: string; due_date: string | null; reason: string }>;
+  commitments: Array<{
+    title: string;
+    due_date: string | null;
+    quote: string;
+    outside_chat: boolean;
+    already_done: boolean;
+  }>;
+  ideas: Array<{ kind: "task" | "goal"; title: string; due_date: string | null; reason: string; outside_chat: boolean }>;
   memories: Array<{ memory_type: string; label: string; summary: string }>;
 };
+
+// Words that don't tell two tasks apart ("by Dec 30", "the", "my").
+const FILLER = new Set([
+  "the", "and", "for", "with", "about", "your", "my", "his", "her", "their", "from", "into", "this", "that",
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+]);
 
 function words(text: string) {
   return new Set(
@@ -82,18 +107,45 @@ function words(text: string) {
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
-      .filter((w) => w.length > 2),
+      .filter((w) => w.length > 2 && !FILLER.has(w) && !/^\d+$/.test(w)),
   );
 }
 
+// "supplement" and "supplemental", "essay" and "essays" count as the same word.
+function sameWord(a: string, b: string) {
+  return a === b || (a.length >= 6 && b.length >= 6 && a.slice(0, 6) === b.slice(0, 6));
+}
+
 /** Roughly the same task (so we don't add duplicates). */
-function similar(a: string, b: string) {
-  const wa = words(a);
-  const wb = words(b);
-  if (!wa.size || !wb.size) return false;
-  let shared = 0;
-  for (const w of wa) if (wb.has(w)) shared += 1;
-  return shared / Math.min(wa.size, wb.size) >= 0.6;
+export function similar(a: string, b: string) {
+  const wa = [...words(a)];
+  const wb = [...words(b)];
+  if (!wa.length || !wb.length) return false;
+  const shared = wa.filter((w) => wb.some((v) => sameWord(w, v))).length;
+  return shared / Math.min(wa.length, wb.length) >= 0.6;
+}
+
+/**
+ * Not a real to-do: something to hand the coach in this chat ("Paste
+ * activities list", "Send the algebra problem"), or a decision to change
+ * nothing ("Leave the volunteer entry as is"). Testing showed these slipping
+ * through as auto-added tasks.
+ */
+export function isChatChore(title: string) {
+  const t = title.trim();
+  if (/\b(leave|keep)\b.*\bas (it )?is\b|^(don['’]t|do not|no need to|nothing)\b/i.test(t)) return true;
+  if (/^(paste|upload|type|copy)\b/i.test(t)) return true;
+  // Vague, or more data entry with the coach: "Think about one thing wanted
+  // in a college", "Add the rest of the awards".
+  if (/^(think about|consider|reflect on|keep in mind)\b/i.test(t)) return true;
+  if (/^(add|enter|fill (in|out)|finish adding)\b.*\b(awards?|activit(y|ies)|profile|details|info)\b/i.test(t)) return true;
+  // "Send/share/show…" is real only with someone or somewhere to send it.
+  return (
+    /^(send|share|give|show|tell|provide|describe|explain|list)\b/i.test(t) &&
+    !/\b(e-?mail|text|teacher|counsel+or|mentor|coach (at|from)|mr|mrs|ms|dr|prof\w*|school|college|university|application|admissions|portal|form|recommend\w*|letter|parent|mom|dad|club|team|advisor|principal|boss|manager)\b/i.test(
+      t,
+    )
+  );
 }
 
 function validDate(value: string | null) {
@@ -126,15 +178,20 @@ export async function digestThread(
     return { ok: true, added: [], suggested: 0, skipped: "not enough new conversation" };
   }
 
-  const [tasksRes, pendingRes] = await Promise.all([
+  const [tasksRes, pendingRes, goalsRes] = await Promise.all([
     supabase.from("tasks").select("id,title,due_date,status").eq("user_id", userId).neq("status", "done").limit(40),
     supabase.from("agent_actions").select("args").eq("user_id", userId).eq("status", "proposed").limit(30),
+    supabase.from("goals").select("title").eq("user_id", userId).limit(40),
   ]);
   const openTasks = tasksRes.data ?? [];
   const pendingTitles = (pendingRes.data ?? [])
     .map((p) => (p.args as Record<string, unknown> | null)?.title)
     .filter((t): t is string => typeof t === "string");
-  const existing = [...openTasks.map((t) => t.title as string), ...pendingTitles];
+  const existing = [
+    ...openTasks.map((t) => t.title as string),
+    ...pendingTitles,
+    ...(goalsRes.data ?? []).map((g) => g.title as string),
+  ];
 
   const today = new Date();
   const transcript = fresh
@@ -147,9 +204,9 @@ export async function digestThread(
       {
         role: "system",
         content: `You review a conversation between a high school student and their college coach and pull out follow-ups for the student's plan. Today is ${today.toDateString()} (${today.toISOString().slice(0, 10)}).
-- commitments: ONLY things the student clearly said they will do ("I'll…", "I'm going to…", "I need to… by Friday"), or explicitly agreed to when the coach suggested it. Not hypotheticals, not the coach's ideas the student didn't accept. Up to 5.
+- commitments: ONLY real things the student clearly said they will do on their own, outside this chat ("I'll…", "I'm going to…", "I need to… by Friday"), or explicitly agreed to do when the coach suggested it. Up to 5. Never include: something to send, paste, upload, tell or show the coach (e.g. "paste my activities", "send you the problem", "send more awards to save"); a decision to keep or leave something as it is; anything already done or saved during this conversation; hypotheticals; the coach's ideas the student didn't accept.
 - due_date: turn stated times into dates ("by Friday" -> the coming Friday; "this weekend" -> the coming Sunday; "next week" -> next week's Friday; "before winter break" -> leave null unless clear). Otherwise null.
-- ideas: up to 3 useful next steps or goals that came up but weren't committed to.
+- ideas: up to 2 specific, clearly useful next steps or goals that came up but weren't committed to, with the same exclusions as commitments. Skip generic advice; an empty list is fine.
 - memories: up to 3 durable facts about the student (not small talk).
 - Never repeat anything already in the student's plan or already suggested (listed below). Return empty arrays if there's nothing.`,
       },
@@ -183,6 +240,7 @@ export async function digestThread(
   for (const c of (out.commitments ?? []).slice(0, 5)) {
     const title = c.title?.trim();
     if (!title || title.length < 2 || seen.some((t) => similar(t, title))) continue;
+    if (c.outside_chat === false || c.already_done || isChatChore(title)) continue;
     seen.push(title);
     const args = {
       title: title.slice(0, 160),
@@ -201,9 +259,10 @@ export async function digestThread(
   // Vaguer ideas wait for the student's OK.
   let suggested = 0;
   const expires = new Date(Date.now() + 14 * 86_400_000).toISOString();
-  for (const idea of (out.ideas ?? []).slice(0, 3)) {
+  for (const idea of (out.ideas ?? []).slice(0, 2)) {
     const title = idea.title?.trim();
     if (!title || title.length < 2 || seen.some((t) => similar(t, title))) continue;
+    if (idea.outside_chat === false || isChatChore(title)) continue;
     seen.push(title);
     const tool = idea.kind === "goal" ? "create_goal" : "create_task";
     const date = validDate(idea.due_date);

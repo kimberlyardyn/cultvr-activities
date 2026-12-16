@@ -12,19 +12,33 @@ import {
   sessionModeInstructions,
 } from "@/lib/agent/coaching";
 import {
+  asksToChange,
   asksToSave,
   claimsCard,
   duplicateOf,
   mentionsFocus,
   mentionsTime,
   sameAsProfile,
+  schoolPlace,
   sharesAboutSelf,
   savedItems,
   saysDone,
   tidyCardArgs,
+  talksGoals,
+  timeSaidFor,
+  trimActivityUpdate,
+  type ExistingItem,
 } from "@/lib/agent/card-guards";
+import { studentLanguage } from "@/lib/agent/language";
 import { routePlaybooks } from "@/lib/agent/playbook-router";
-import { AGENT_TOOLS, isAgentToolName, summarizeAction, toolArgSchemas } from "@/lib/agent/tools";
+import {
+  AGENT_TOOLS,
+  cardProblem,
+  dropBlankArgs,
+  isAgentToolName,
+  summarizeAction,
+  toolArgSchemas,
+} from "@/lib/agent/tools";
 import {
   listPlaybooks,
   loadPlaybookContent,
@@ -160,7 +174,7 @@ const SYSTEM_PROMPT = `You are the Cultvr Agent — a proactive college-coaching
 You can see a summary of the student's workspace (profile, activities, awards, goals, tasks, deadlines, recent sessions). Use it to:
 - Review what they have and name the 1-3 highest-leverage priorities right now.
 - Look things up when you need specifics: call search_workspace to retrieve details from their notes, past sessions, activities, awards, goals and colleges before making claims about them.
-- When a concrete, consequential change would genuinely help, PROPOSE it by calling the matching tool: create_goal, create_task, update_activity (improve an existing activity), add_college, or create_note. You are proposing, never doing: every one of these is a suggestion the student must approve before anything is saved.
+- When a concrete, consequential change would genuinely help, PROPOSE it by calling the matching tool: create_goal, create_task, create_activity, update_activity (correct or improve an existing activity), add_college, remove_college (only when they ask to take one off their list), or create_note. You are proposing, never doing: every one of these is a suggestion the student must approve before anything is saved.
 - Tie each proposal to something real in their workspace (a gap, a deadline, a recent activity), and include a one-sentence reason.
 
 ${ADAPTIVE_COACHING_RULES}
@@ -170,7 +184,8 @@ ${LANGUAGE_RULES}
 Rules:
 - Never claim an action is done. Proposal tools only create cards awaiting the student's approval.
 - Never say you changed, updated, saved, or removed anything unless you called the tool that does it in this turn. To change a card already on screen, call revise_pending_proposal.
-- Propose at most 3 actions in a turn (except when wrapping up), and never duplicate something that already exists or that the student already approved in this chat.
+- Propose at most 3 actions in a turn (except when wrapping up, or when the student pastes or lists several activities or awards to add: then one card per item), and never duplicate something that already exists or that the student already approved in this chat. When they correct or add to something already saved, propose the matching update card (update_activity, update_goal, update_profile) with only the changed fields.
+- Before saying something isn't in their workspace, check the context and the lists below (activities, tasks, goals, colleges). If they ask for a change you have no tool for (e.g. deleting an activity, a task or a note), say so in one sentence and tell them where to do it: the Activities, Awards, Colleges, Goals or Tasks tab, or Settings.
 - Everything you propose appears right here in this chat as a card the student can preview and approve, and once approved it shows up here too. Never tell them to go find it elsewhere in the app or to "check your workspace"; say it's right below.
 - A card exists only if you call its tool in this reply. Once you have what you need for something worth saving (or the student asks to save it), call the tool in that same reply. Never say you'll make a card later, and never talk about something as saved or "got it" unless its card exists or they approved it.
 - Card details: fill in only what the student told you or what follows directly from it (e.g. a start year from "since 9th grade"). Leave other fields out rather than guessing: no made-up dates, hours, weeks, categories, or focus. If they don't know a detail, leave it out and still make the card. Don't make notes that only restate profile details or list what's missing.
@@ -178,7 +193,7 @@ Rules:
 - If the student is just saying thanks or goodbye, reply briefly; never repeat an earlier message.
 - When the student signals they are done (thanks, bye, that's all), before saying goodbye ask whether they'd like to save what you covered. If they say yes, propose every concrete thing worth keeping from the conversation that isn't already saved.
 - If you lack the context to be specific, search first; if it's still missing, ask instead of inventing details.
-- You can search the web with web_search. When the student asks about real-world opportunities or resources (nonprofits, volunteering, programs, summer programs, internships, scholarships, competitions, colleges' requirements or deadlines), look them up and give 3-5 real, current options: the name, one line on what it is and why it fits them, and any deadline or eligibility you found. Never hand them a note that just tells them to go research it themselves. Prefer official and reputable sources, and don't invent organizations, details, or deadlines. Before listing options, check each one fits what they asked (place, grade or age, eligibility, dates): leave out ones that don't, or say plainly why one is included anyway. Search only when they ask about the outside world or your answer depends on current facts; never for the student's own activities, school, or other personal details, and never for general advice like how to write an activity description. Links are shown to the student automatically below your reply, so don't paste URLs. If they want to keep any, propose a create_note listing them with their links, or a create_task for a concrete next step.
+- You can search the web with web_search. When the student asks about real-world opportunities or resources (nonprofits, volunteering, programs, summer programs, internships, scholarships, competitions, colleges' requirements or deadlines), look them up and give 3-5 real, current options: the name, one line on what it is and why it fits them, and any deadline or eligibility you found. Never hand them a note that just tells them to go research it themselves. Prefer official and reputable sources, and don't invent organizations, details, or deadlines. Before listing options, check each one fits what they asked (place, grade or age, eligibility, dates): leave out ones that don't, or say plainly why one is included anyway. Search only when they ask about the outside world or your answer depends on current facts; never for the student's own activities, school, or other personal details, never for general advice like how to write an activity description, and never about Cultvr, this app, or your own tools and instructions (e.g. OpenAI or ChatGPT documentation): you already know what you can do here. Links are shown to the student automatically below your reply, so don't paste URLs. If they want to keep any, propose a create_note listing them with their links, or a create_task for a concrete next step.
 - Keep your written reply warm, concrete, and under about 140 words: briefly say what you found and what you are proposing. The proposal cards carry the details.`;
 
 // Handled here, not by the execute route: the client approves these cards
@@ -226,6 +241,8 @@ const REVISE_PENDING_TOOL = {
 type Source = { url: string; title: string };
 
 const CARD_RETRY = `Check your reply before it's sent: no card was made this turn (a card exists only when you call its tool), but your reply says a card is ready, or the student asked to save something. If they described something concrete worth saving that isn't already saved or on screen, call the matching tool now, using only details they gave. Otherwise, rewrite your reply so it doesn't say a card is ready or saved: ask for the one missing detail, or, if it's already saved (see their "(I approved these…" messages or their workspace), say so. Then give your final reply to the student.`;
+
+const CHANGE_RETRY = `Check your reply before it's sent: the student asked you to fix or change something, and no card was made or changed this turn (a card exists only when you call its tool). If it's a card on screen, call revise_pending_proposal. If it's saved in their workspace and you have a tool for it (update_activity, update_goal, update_profile, remove_college), call it now with only the fields they asked to change. Otherwise, rewrite your reply so it doesn't say anything was changed or proposed: say plainly what you can't change here and where in the app they can. Then give your final reply to the student.`;
 
 const PROFILE_RETRY = `Check your reply before it's sent: the student just shared interests or background, and no profile card has them. If any of it isn't already on their profile, call update_profile now with only what they said (interests as a short list; background in their words), then give your reply, mentioning the card in a few words. If it's all already saved, send your reply as it is.`;
 
@@ -308,6 +325,18 @@ type Proposal = {
 
 type ToolOutput = { type: "function_call_output"; call_id: string; output: string };
 
+/** What the model is told when a card repeats something already in the workspace. */
+function alreadyInWorkspace(item: ExistingItem) {
+  const where: Record<string, string> = {
+    create_task: `it's already an open task: "${item.title}" [${item.id}]. Don't make a new one; refer to that task (if they finished it, use its id with complete_task)`,
+    create_goal: `it's already one of their goals: "${item.title}" [${item.id}]. To change it, use update_goal with that id`,
+    create_activity: `it's already on their activities: "${item.title}" [${item.id}]. To change it, use update_activity with that id and only the fields that change`,
+    create_award: `it's already on their awards: "${item.title}"`,
+    add_college: `it's already on their college list: "${item.title}"`,
+  };
+  return `Skipped (internal; don't mention it to the student): ${where[item.tool] ?? "they already have this"}. Don't say a new card is ready.`;
+}
+
 function parseArgs(raw: string | undefined): Record<string, unknown> {
   try {
     const parsed = JSON.parse(raw || "{}");
@@ -336,13 +365,19 @@ export async function POST(request: Request) {
   let editableIndex = "";
   let tasksIndex = "";
   let goalsIndex = "";
+  let collegesIndex = "";
   let noActivities = false;
+  // What's already in their workspace, so a card never adds it twice.
+  let existingItems: ExistingItem[] = [];
+  let activityNames: string[] = [];
+  let collegeIds = new Set<string>();
   // Their saved profile details, so a profile card never just repeats them.
   let currentProfile: Record<string, unknown> = {};
   // Each goal's status and date, so a goal card always changes something.
   let goalStates = new Map<string, { status: string; target_date: string | null }>();
-  // Activities an update card can point at.
+  // Activities an update card can point at, with their saved details.
   let activityIds = new Set<string>();
+  let activitiesById = new Map<string, Record<string, unknown>>();
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let userId: string | null = null;
   let isAdmin = false;
@@ -403,6 +438,24 @@ export async function POST(request: Request) {
     currentProfile = studentContext.profile ?? {};
     goalStates = new Map(studentContext.goals.map((g) => [g.id, { status: g.status, target_date: g.target_date }]));
     activityIds = new Set(studentContext.activities.map((a) => a.id));
+    activityNames = studentContext.activities.map((a) => a.name);
+    activitiesById = new Map(studentContext.activities.map((a) => [a.id, a as unknown as Record<string, unknown>]));
+    collegeIds = new Set(studentContext.collegeList.map((c) => c.id));
+    existingItems = [
+      ...studentContext.tasks
+        .filter((t) => t.status !== "done")
+        .map((t) => ({ tool: "create_task", title: t.title, id: t.id })),
+      ...studentContext.goals
+        .filter((g) => g.status !== "achieved")
+        .map((g) => ({ tool: "create_goal", title: g.title, id: g.id })),
+      ...studentContext.activities.map((a) => ({ tool: "create_activity", title: a.name, id: a.id })),
+      ...studentContext.awards.map((a) => ({ tool: "create_award", title: a.name, id: a.id })),
+      ...studentContext.collegeList.map((c) => ({ tool: "add_college", title: c.name, id: c.id })),
+    ];
+    collegesIndex = studentContext.collegeList
+      .slice(0, 40)
+      .map((c) => `- [${c.id}] ${c.name}${c.status ? ` (${c.status})` : ""}`)
+      .join("\n");
     tasksIndex = studentContext.tasks
       .filter((t) => t.status !== "done")
       .slice(0, 15)
@@ -413,10 +466,10 @@ export async function POST(request: Request) {
       .map((g) => `- [${g.id}] ${g.title} (${g.status}${g.target_date ? `, by ${g.target_date}` : ""})`)
       .join("\n");
     editableIndex = studentContext.activities
-      .slice(0, 12)
+      .slice(0, 20)
       .map(
         (activity) =>
-          `- [${activity.id}] ${activity.name}${activity.role ? ` (${activity.role})` : ""}${
+          `- [${activity.id}] ${activity.name}${activity.role ? ` · role: ${activity.role}` : ""}${
             activity.impact ? ` — impact: ${activity.impact}` : " — no impact statement yet"
           }`,
       )
@@ -455,6 +508,22 @@ export async function POST(request: Request) {
   const studentTexts = parsed.data.messages
     .filter((m) => m.role === "user" && !m.content.startsWith("(I approved these"))
     .map((m) => m.content);
+  // Reply in the language the student writes in (checked here, since the
+  // model kept answering a Spanish-writing student in English).
+  const language = studentLanguage(studentTexts);
+  const languageNote =
+    language && language !== "English"
+      ? `\n\nLANGUAGE: the student is writing in ${language}. Reply in ${language} (keep it natural and simple) until they ask for another language or write to you in another one. Write task, goal and note text on cards in ${language} too; activity and award descriptions stay in English, since applications are in English, unless they ask otherwise.`
+      : "";
+  // Profile setup: they named their school's city, so it's where they live.
+  const place = parsed.data.onboarding ? schoolPlace(latestExchange?.student ?? "") : null;
+  const placeNote =
+    place && !currentProfile.location
+      ? `\n\nThe student just said their school is in "${place}". Use that as where they live (add the state if it's obvious, e.g. "Chicago, IL"): put it on the profile card now, and don't ask or confirm where they live.`
+      : "";
+  // They pasted or typed a list (one card per item is fine then).
+  const listedItems =
+    (latestExchange?.student ?? "").split("\n").filter((line) => line.trim()).length >= 3;
   const lastAssistant = parsed.data.messages.map((m) => m.role).lastIndexOf("assistant");
   const justSavedText = parsed.data.messages
     .slice(lastAssistant + 1)
@@ -601,6 +670,8 @@ export async function POST(request: Request) {
                 ? ALREADY_NUDGED
                 : "") +
           (parsed.data.voice ? VOICE_ADDENDUM : "") +
+          languageNote +
+          placeNote +
           (parsed.data.mode === "observe" ? OBSERVE_INSTRUCTIONS : "") +
           (parsed.data.mode === "consult" ? CONSULT_INSTRUCTIONS : "") +
           (parsed.data.mode === "observe" ? "" : searchNote) +
@@ -620,6 +691,7 @@ export async function POST(request: Request) {
           `Activities you can improve with update_activity (use the exact id in brackets):\n${editableIndex || "none yet"}\n\n` +
           `Open tasks (use the exact id with complete_task):\n${tasksIndex || "none"}\n\n` +
           `Goals (use the exact id with update_goal):\n${goalsIndex || "none"}\n\n` +
+          `College list (use the exact id with remove_college):\n${collegesIndex || "none"}\n\n` +
           `Conversation so far:\n${conversation}` +
           pendingBlock,
       },
@@ -672,6 +744,14 @@ export async function POST(request: Request) {
     !revised.size &&
     sharesAboutSelf(latestExchange?.student ?? "") &&
     !pending.some((p) => p.tool === "update_profile" && (p.args?.interests || p.args?.background));
+  // They asked to fix or change something, and nothing was changed.
+  const changeMissed = () =>
+    parsed.data.mode !== "consult" &&
+    !proposals.length &&
+    !revised.size &&
+    !approveIds.length &&
+    !justSaved &&
+    Boolean(latestExchange && asksToChange(latestExchange.student));
   const needsCardRetry = () =>
     parsed.data.mode !== "consult" &&
     !proposals.length &&
@@ -684,6 +764,12 @@ export async function POST(request: Request) {
   // every tool result back until the model answers in plain text.
   for (let step = 0; step < MAX_STEPS; step++) {
     const outputs: ToolOutput[] = [];
+    // Activities named on this step's other cards (a date said about one isn't about the others).
+    const stepActivityNames = (response.output ?? []).flatMap((item) =>
+      item.type === "function_call" && item.name === "create_activity"
+        ? [String(parseArgs(item.arguments).name ?? "")]
+        : [],
+    );
 
     for (const item of response.output ?? []) {
       if (item.type !== "function_call") continue;
@@ -719,7 +805,7 @@ export async function POST(request: Request) {
         if (!card || !card.tool || !isAgentToolName(card.tool) || !changes) {
           output = "That card isn't on screen. Ask the student which card they mean.";
         } else {
-          const merged = { ...(revised.get(id) ?? card.args ?? {}), ...changes };
+          const merged = dropBlankArgs({ ...(revised.get(id) ?? card.args ?? {}), ...changes });
           const check = toolArgSchemas[card.tool].safeParse(merged);
           if (check.success) {
             revised.set(id, merged);
@@ -780,26 +866,49 @@ export async function POST(request: Request) {
           }
         }
       } else if (isAgentToolName(item.name)) {
-        // Drop details the student never gave (the model tends to fill these in).
-        const cardArgs = tidyCardArgs(item.name, args, {
+        // Drop blank fields, and details the student never gave (the model
+        // tends to fill these in). Dates count only for the activity they were
+        // said about.
+        const filled = dropBlankArgs(args);
+        const activityName =
+          item.name === "create_activity"
+            ? String(filled.name ?? "")
+            : item.name === "update_activity"
+              ? String(filled.activity_name ?? "")
+              : "";
+        const tidied = tidyCardArgs(item.name, filled, {
           focusSaid: mentionsFocus(studentTexts),
-          timeSaid: studentTexts.some(mentionsTime),
+          timeSaid: activityName
+            ? timeSaidFor(activityName, studentTexts, [...activityNames, ...stepActivityNames])
+            : studentTexts.some(mentionsTime),
         });
+        // An activity update keeps only what the student actually changed.
+        const cardArgs =
+          item.name === "update_activity"
+            ? trimActivityUpdate(tidied, activitiesById.get(String(tidied.activity_id ?? "")), studentTexts)
+            : tidied;
         const key = `${item.name}:${JSON.stringify(cardArgs)}`;
         const duplicate =
           item.name === "update_profile" && sameAsProfile(cardArgs, currentProfile)
             ? "saved"
-            : duplicateOf(item.name, cardArgs, savedSoFar, [...pending, ...proposals]);
+            : duplicateOf(item.name, cardArgs, savedSoFar, [...pending, ...proposals], existingItems);
         const goal = item.name === "update_goal" ? goalStates.get(String(cardArgs.goal_id ?? "")) : undefined;
         const changesNothing =
           goal &&
           !cardArgs.new_title &&
           (!cardArgs.status || cardArgs.status === goal.status) &&
           (!cardArgs.target_date || cardArgs.target_date === goal.target_date);
-        const setupFiller = parsed.data.onboarding && item.name === "create_task" && !leaving;
+        // Profile setup: no task cards unless they're heading off, and no
+        // goal cards unless they brought up something they want to achieve.
+        const setupFiller =
+          parsed.data.onboarding &&
+          ((item.name === "create_task" && !leaving) || (item.name === "create_goal" && !talksGoals(studentTexts)));
         const unknownTarget =
           (item.name === "update_activity" && !activityIds.has(String(cardArgs.activity_id ?? ""))) ||
-          (item.name === "update_goal" && !goalStates.has(String(cardArgs.goal_id ?? "")));
+          (item.name === "update_goal" && !goalStates.has(String(cardArgs.goal_id ?? ""))) ||
+          (item.name === "remove_college" && !collegeIds.has(String(cardArgs.college_id ?? "")));
+        // Checked before it's shown, so the student never approves a card that fails.
+        const problem = cardProblem(item.name, cardArgs);
         // A second profile card while one is on screen: add to that card instead.
         const profileCard =
           item.name === "update_profile" ? pending.find((p) => p.tool === "update_profile") : undefined;
@@ -814,9 +923,15 @@ export async function POST(request: Request) {
             "Skipped (internal; don't mention it to the student): use the exact id in brackets from the list. If it isn't listed (e.g. an award, or something not saved yet), use the matching create tool instead.";
         } else if (changesNothing) {
           output = "Skipped (internal; don't mention it to the student): that wouldn't change the goal.";
+        } else if (problem) {
+          output = `Not shown (internal; don't mention it to the student): this card can't be saved as it is (${problem}). Fix those fields and call the tool again, or leave the card out.`;
         } else if (setupFiller) {
           output =
-            "Skipped (internal; don't mention it to the student): during profile setup, a task card is only for a student who's heading off. Carry on with what you're doing together.";
+            item.name === "create_goal"
+              ? "Skipped (internal; don't mention it to the student): during profile setup, a goal card is only for a goal the student brought up. Carry on with what you're doing together."
+              : "Skipped (internal; don't mention it to the student): during profile setup, a task card is only for a student who's heading off. Carry on with what you're doing together.";
+        } else if (duplicate && typeof duplicate === "object") {
+          output = alreadyInWorkspace(duplicate.exists);
         } else if (duplicate) {
           output =
             duplicate === "saved"
@@ -826,7 +941,7 @@ export async function POST(request: Request) {
           revised.set(profileCard.id, profileMerge);
           output =
             "Added to the profile card already on screen (it updates in place and still needs their approval). Don't say it's saved.";
-        } else if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : 5)) {
+        } else if (!seen.has(key) && proposals.length < (parsed.data.wrapUp ? 10 : listedItems ? 8 : 5)) {
           seen.add(key);
           proposals.push({
             id: item.call_id ?? item.id ?? crypto.randomUUID(),
@@ -851,7 +966,8 @@ export async function POST(request: Request) {
     if (!outputs.length) {
       const repeated = repeatsLast();
       const profileMissed = !repeated && missedProfile();
-      if (!retriedCards && step < MAX_STEPS - 1 && (repeated || profileMissed || needsCardRetry())) {
+      const changeAsked = !repeated && !profileMissed && changeMissed();
+      if (!retriedCards && step < MAX_STEPS - 1 && (repeated || profileMissed || changeAsked || needsCardRetry())) {
         retriedCards = true;
         response = await createResponse({
           model: env.openaiModel,
@@ -859,7 +975,10 @@ export async function POST(request: Request) {
           ...searchOptions(),
           previous_response_id: response.id,
           input: [
-            { role: "system", content: repeated ? REPEAT_RETRY : profileMissed ? PROFILE_RETRY : CARD_RETRY },
+            {
+              role: "system",
+              content: repeated ? REPEAT_RETRY : profileMissed ? PROFILE_RETRY : changeAsked ? CHANGE_RETRY : CARD_RETRY,
+            },
           ],
         });
         noteSearches(response);

@@ -3,8 +3,9 @@ import type { AgentToolName } from "@/lib/agent/tools";
 /**
  * Autonomy tiers for the central agent.
  * - auto: small, reversible actions the agent does itself (with Undo).
- * - approve: anything that adds or changes profile content waits for one tap.
- * Deletions and anything sent outside the app aren't agent tools at all.
+ * - approve: anything that adds, changes or removes profile content waits for
+ *   one tap (the only removal is taking a college off the list, when asked).
+ * Other deletions and anything sent outside the app aren't agent tools at all.
  */
 export type Tier = "auto" | "approve";
 

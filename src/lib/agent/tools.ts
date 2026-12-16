@@ -58,7 +58,7 @@ export const WRITE_TOOLS = [
     type: "function",
     name: "update_activity",
     description:
-      "Propose improving an EXISTING activity the student already has, by rewriting its impact statement and/or description to be clearer and more specific. Only use an activity_id taken from the provided workspace index. The student must approve before it is saved.",
+      "Propose changing an EXISTING activity the student already has: correct or fill in details they gave you (hours, weeks, dates, role, grades, category, name), or rewrite its impact statement or description to be clearer and more specific. Include ONLY the fields the student asked to change: never copy the activity's current values into the card, and never send 0 hours or weeks. Use this (not create_activity) whenever the student corrects or adds to an activity that's already saved. Only use an activity_id taken from the provided workspace index. The student must approve before it is saved.",
     parameters: {
       type: "object",
       properties: {
@@ -68,8 +68,21 @@ export const WRITE_TOOLS = [
         },
         activity_name: {
           type: "string",
-          description: "The activity's name, for display in the approval card.",
+          description: "The activity's current name, for display in the approval card.",
         },
+        new_name: { type: "string", description: "Optional corrected name of the organization or activity." },
+        position: { type: "string", description: "Optional corrected role or title, e.g. Captain." },
+        category: { type: "string", description: "Optional corrected category (same options as create_activity)." },
+        grades: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional corrected school years, e.g. ['10','11'].",
+        },
+        start_date: { type: "string", description: "Optional corrected start, as YYYY-MM." },
+        end_date: { type: "string", description: "Optional corrected end, as YYYY-MM." },
+        in_progress: { type: "boolean", description: "Optional: true if they're still doing it, false if it has ended." },
+        hours_per_week: { type: "integer", description: "Optional corrected hours per week." },
+        weeks_per_year: { type: "integer", description: "Optional corrected weeks per year." },
         impact: {
           type: "string",
           description: "Optional rewritten impact / result statement (clearer and more specific).",
@@ -108,6 +121,22 @@ export const WRITE_TOOLS = [
   },
   {
     type: "function",
+    name: "remove_college",
+    description:
+      "Propose taking a college off the student's college list, ONLY when they ask to remove it (e.g. 'I'm not applying there anymore'). Use the exact id from the college list index. The student must approve before it is removed.",
+    parameters: {
+      type: "object",
+      properties: {
+        college_id: { type: "string", description: "Exact id of the college (from the college list in brackets)." },
+        college_name: { type: "string", description: "The college's name, for the card." },
+        reason: reasonParam,
+      },
+      required: ["college_id", "college_name", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
     name: "create_note",
     description:
       "Propose saving a note to the student's workspace — e.g. a reflection, an essay idea, or a summary of what you worked out together. The student must approve before it is saved.",
@@ -134,7 +163,7 @@ export const WRITE_TOOLS = [
     type: "function",
     name: "create_activity",
     description:
-      "Propose adding a NEW extracurricular activity to the student's profile, once you know enough about it. Never duplicate an activity they already have. The student must approve before it is saved.",
+      "Propose adding a NEW extracurricular activity to the student's profile, once you know enough about it. When the student pastes or lists several activities to add, propose one create_activity card per activity in the same reply (never a single note), using only the details given for each one. Never duplicate an activity they already have (to change one they have, use update_activity). The student must approve before it is saved.",
     parameters: {
       type: "object",
       properties: {
@@ -170,7 +199,7 @@ export const WRITE_TOOLS = [
     type: "function",
     name: "create_award",
     description:
-      "Propose adding a NEW award, honor, or recognition to the student's profile. Never duplicate one they already have. The student must approve before it is saved.",
+      "Propose adding a NEW award, honor, or recognition to the student's profile. When the student lists several, propose one card per award. Never duplicate one they already have. The student must approve before it is saved.",
     parameters: {
       type: "object",
       properties: {
@@ -253,7 +282,7 @@ export const WRITE_TOOLS = [
     type: "function",
     name: "complete_task",
     description:
-      "Mark one of the student's open tasks as done, ONLY when the student says they finished it. Use the exact task id from the open tasks list. Runs automatically; the student can undo it.",
+      "Mark one of the student's open tasks as done, ONLY when the student says they finished it, including in passing (e.g. 'I already talked to Mr. Lee' finishes 'Talk to Mr. Lee…'). Use the exact task id from the open tasks list. Runs automatically; the student can undo it.",
     parameters: {
       type: "object",
       properties: {
@@ -332,6 +361,15 @@ export const toolArgSchemas = {
   update_activity: z.object({
     activity_id: z.string().min(1).max(100),
     activity_name: z.string().max(200).nullish(),
+    new_name: z.string().min(1).max(160).nullish(),
+    position: z.string().max(160).nullish(),
+    category: z.string().max(120).nullish(),
+    grades: z.array(z.string().max(20)).max(8).nullish(),
+    start_date: z.string().max(40).nullish(),
+    end_date: z.string().max(40).nullish(),
+    in_progress: z.boolean().nullish(),
+    hours_per_week: z.number().int().min(0).max(168).nullish(),
+    weeks_per_year: z.number().int().min(0).max(52).nullish(),
     impact: z.string().max(2000).nullish(),
     description: z.string().max(2000).nullish(),
     reason: z.string().max(400).nullish(),
@@ -341,6 +379,11 @@ export const toolArgSchemas = {
     location: z.string().max(160).nullish(),
     fit_reason: z.string().max(1000).nullish(),
     status: z.enum(["Dream", "Reach", "Match", "Necessity"]).nullish(),
+    reason: z.string().max(400).nullish(),
+  }),
+  remove_college: z.object({
+    college_id: z.string().uuid(),
+    college_name: z.string().max(160).nullish(),
     reason: z.string().max(400).nullish(),
   }),
   create_note: z.object({
@@ -407,6 +450,7 @@ export const TOOL_META: Record<AgentToolName, { label: string; verb: string }> =
   create_task: { label: "New task", verb: "Create task" },
   update_activity: { label: "Improve activity", verb: "Apply update" },
   add_college: { label: "Add college", verb: "Add to list" },
+  remove_college: { label: "Remove college", verb: "Remove from list" },
   create_note: { label: "New note", verb: "Save note" },
   create_activity: { label: "New activity", verb: "Add activity" },
   create_award: { label: "New award", verb: "Add award" },
@@ -424,14 +468,75 @@ function clip(text: string, max = 90) {
   return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
 }
 
+/** Short labels for the structured fields an update_activity card changes. */
+export function activityChanges(args: Record<string, unknown>) {
+  const out: string[] = [];
+  if (str(args.new_name)) out.push(`renamed to ${str(args.new_name)}`);
+  if (str(args.position)) out.push(str(args.position));
+  if (typeof args.hours_per_week === "number") out.push(`${args.hours_per_week} hrs/week`);
+  if (typeof args.weeks_per_year === "number") out.push(`${args.weeks_per_year} weeks/year`);
+  if (str(args.start_date)) out.push(`from ${str(args.start_date)}`);
+  if (args.in_progress === true) out.push("ongoing");
+  else if (str(args.end_date)) out.push(`to ${str(args.end_date)}`);
+  if (Array.isArray(args.grades) && args.grades.length) out.push(`grades ${args.grades.join(", ")}`);
+  if (str(args.category)) out.push(str(args.category));
+  return out;
+}
+
+/**
+ * Card details with blank values left out. The model sometimes sends "" or
+ * null for a field it means to skip (seen: update_goal with new_title ""),
+ * which would fail validation or overwrite a saved value with nothing.
+ */
+export function dropBlankArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (value == null) continue;
+    if (typeof value === "string" && !value.trim()) continue;
+    if (Array.isArray(value)) {
+      const items = value.filter((v) => v != null && !(typeof v === "string" && !v.trim()));
+      if (!items.length) continue;
+      out[key] = items;
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Fields an update card can change (anything else is just for display). */
+const UPDATE_FIELDS: Partial<Record<AgentToolName, string[]>> = {
+  update_activity: [
+    "new_name", "position", "category", "grades", "start_date", "end_date",
+    "in_progress", "hours_per_week", "weeks_per_year", "impact", "description",
+  ],
+  update_goal: ["status", "target_date", "new_title"],
+};
+
+/**
+ * Why a card can't be saved as it stands, or null if it's fine. Checked
+ * before a card is shown, so the student never approves one that fails.
+ */
+export function cardProblem(tool: AgentToolName, args: Record<string, unknown>): string | null {
+  const check = toolArgSchemas[tool].safeParse(args);
+  if (!check.success) {
+    return check.error.issues.map((i) => `${i.path.join(".") || "card"}: ${i.message}`).join("; ");
+  }
+  const fields = UPDATE_FIELDS[tool];
+  if (fields && !fields.some((f) => f in args)) return "it doesn't change anything; include the fields to change";
+  return null;
+}
+
 /** One-line summary of a proposed action for the approval card / log. */
 export function summarizeAction(tool: AgentToolName, args: Record<string, unknown>): string {
   switch (tool) {
     case "update_activity": {
       const name = str(args.activity_name) || "activity";
-      const change = str(args.impact) || str(args.description);
+      const change = activityChanges(args).join(" · ") || str(args.impact) || str(args.description);
       return change ? `${name} → ${clip(change)}` : name;
     }
+    case "remove_college":
+      return `Remove ${str(args.college_name) || "college"}`;
     case "add_college": {
       const name = str(args.name) || "(unnamed college)";
       const status = str(args.status);

@@ -36,10 +36,32 @@ function detailRows(tool: AgentToolName, args: Record<string, unknown>) {
       add("Task", text(args.title));
       add("Due", prettyDate(text(args.due_date)));
       break;
-    case "update_activity":
+    case "update_activity": {
       add("Activity", text(args.activity_name));
+      add("New name", text(args.new_name));
+      add("Role", text(args.position));
+      add("Category", text(args.category));
+      const grades = Array.isArray(args.grades) ? args.grades.filter(Boolean).join(", ") : "";
+      add("Grades", grades);
+      const start = prettyDate(text(args.start_date));
+      const end =
+        args.in_progress === true ? "Present" : args.in_progress === false && !text(args.end_date) ? "Ended" : prettyDate(text(args.end_date));
+      add("Dates", start && end ? `${start} – ${end}` : start ? `From ${start}` : end ? `Until ${end}` : "");
+      const hours = typeof args.hours_per_week === "number" ? `${args.hours_per_week} hrs/week` : "";
+      const weeks = typeof args.weeks_per_year === "number" ? `${args.weeks_per_year} weeks/year` : "";
+      add("Time", [hours, weeks].filter(Boolean).join(" · "));
       add("New impact statement", text(args.impact), true);
       add("New description", text(args.description), true);
+      break;
+    }
+    case "remove_college":
+      add("Remove from your college list", text(args.college_name));
+      break;
+    case "update_goal":
+      add("Goal", text(args.goal_title));
+      add("New title", text(args.new_title));
+      add("Status", text(args.status) === "achieved" ? "Achieved" : text(args.status) === "active" ? "Active" : "");
+      add("Target date", prettyDate(text(args.target_date)));
       break;
     case "add_college":
       add("College", text(args.name));
