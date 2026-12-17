@@ -3,7 +3,6 @@ import { z } from "zod";
 
 import {
   ADAPTIVE_COACHING_RULES,
-  LANGUAGE_RULES,
   NO_ACTIVITIES_HINT,
   PROFILE_SETUP_INSTRUCTIONS,
 } from "@/lib/agent/coaching";
@@ -13,7 +12,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { buildStudentSessionContext, formatStudentContextForPrompt } from "@/lib/student-context";
 import { createClient } from "@/lib/supabase/server";
 import { logRouteError } from "@/lib/error-log";
-import { studentVoiceWords, voiceInputSettings } from "@/lib/voice-input";
+import { VOICE_LANGUAGE_RULES, studentVoiceWords, voiceInputSettings } from "@/lib/voice-input";
 
 /**
  * Starts a live, speech-to-speech conversation with the agent's coach.
@@ -123,7 +122,7 @@ export async function POST(request: Request) {
   const instructions = [
     LIVE_VOICE_RULES,
     ADAPTIVE_COACHING_RULES,
-    LANGUAGE_RULES,
+    VOICE_LANGUAGE_RULES,
     onboarding ? PROFILE_SETUP_INSTRUCTIONS.trim() : GENERAL_COACHING,
     !onboarding && noActivities ? NO_ACTIVITIES_HINT.trim() : "",
     adminInstructions ? `Administrator guidance you must follow:\n${adminInstructions}` : "",

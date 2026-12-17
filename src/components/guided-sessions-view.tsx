@@ -1,5 +1,7 @@
 "use client";
 
+import { microphone } from "@/lib/voice-input";
+
 import { ArrowLeft, ChevronDown, Loader2, Mic, Pencil, Sparkles, Square, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
@@ -1699,7 +1701,7 @@ function FreeWriteSession({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(microphone);
       streamRef.current = stream;
       let recorder: MediaRecorder;
       try {

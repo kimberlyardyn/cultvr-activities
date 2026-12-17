@@ -1,3 +1,4 @@
+import { voiceInputSettings, VOICE_LANGUAGE_RULES } from "@/lib/voice-input";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -7,7 +8,7 @@ import {
   buildStudentSessionContext,
   createPersonalizedSessionPlan,
 } from "@/lib/student-context";
-import { ADAPTIVE_COACHING_RULES, LANGUAGE_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
+import { ADAPTIVE_COACHING_RULES, VOICE_LADDER_NOTE } from "@/lib/agent/coaching";
 import { sessionPlaybookBlock } from "@/lib/agent/playbooks";
 import { COACH_REALTIME_STYLE, COACH_REALTIME_VOICE } from "@/lib/agent/voice";
 import { createClient } from "@/lib/supabase/server";
@@ -81,7 +82,7 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
     if (isAdminEmail(user.email)) playbooksUsed = block.names;
   }
 
-  instructions += `\n\n${LANGUAGE_RULES}`;
+  instructions += `\n\n${VOICE_LANGUAGE_RULES}`;
 
   if (sessionRequest.adaptiveCoach) {
     instructions += `\n\n${ADAPTIVE_COACHING_RULES}\n${VOICE_LADDER_NOTE}`;
@@ -100,6 +101,7 @@ async function createRealtimeToken(sessionRequest: z.infer<typeof requestSchema>
           type: "realtime",
           model: env.openaiRealtimeModel,
           audio: {
+            input: voiceInputSettings(),
             output: {
               voice: COACH_REALTIME_VOICE,
             },

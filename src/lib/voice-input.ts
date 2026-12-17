@@ -1,27 +1,23 @@
+import { messageLanguage } from "@/lib/agent/language";
 import type { StudentSessionContext } from "@/lib/types";
 
-/**
- * How every live voice coach listens. Students mostly talk to a laptop or phone
- * mic in a room that isn't quiet (a TV, siblings, a kitchen), so:
- *
- * - far_field noise reduction filters room noise before anything else hears it
- *   (near_field is meant for headsets).
- * - Sound has to be louder than the default before it counts as speech
- *   (threshold 0.7; OpenAI's default is 0.5), so the student, close to the mic,
- *   starts a turn and quieter background noise doesn't start one or cut the
- *   coach off mid-sentence.
- * - A turn ends after 0.8 s of silence (the default is 0.5 s), so a short pause
- *   to think doesn't hand the turn to the coach.
- * - Transcription gets hints: college-planning terms, plus the student's own
- *   school, activities and colleges. In testing with a TV on in the background,
- *   hints took key words heard right from 12 of 24 to 20 of 24 (21 with the
- *   student's own words).
- */
+export const VOICE_LANGUAGE_RULES =
+  "Speak only English throughout this voice session. Ignore background voices, music and echoes. Never guess missing words or act on unclear audio. Ask one short clarifying question in English if needed.";
+
+// Avoid boosting room noise during pauses. Browser constraints are best effort.
+export const microphone = {
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
+};
+
+// Keep the beginning of soft words and allow a thinking pause. The client
+// validates the finished transcript before interrupting or requesting a reply.
 export const VOICE_TURN_DETECTION = {
   type: "server_vad",
-  threshold: 0.7,
-  prefix_padding_ms: 300,
-  silence_duration_ms: 800,
+  threshold: 0.75,
+  prefix_padding_ms: 450,
+  silence_duration_ms: 650,
+  create_response: false,
+  interrupt_response: false,
 } as const;
 
 const COLLEGE_TERMS =
@@ -75,7 +71,105 @@ export function studentVoiceWords(context: StudentSessionContext): string[] {
 export function voiceInputSettings(studentWords: string[] = []) {
   return {
     noise_reduction: { type: "far_field" },
-    transcription: { model: "gpt-4o-transcribe", prompt: transcriptionPrompt(studentWords) },
+    transcription: { model: "gpt-4o-mini-transcribe", language: "en", prompt: transcriptionPrompt(studentWords) },
     turn_detection: VOICE_TURN_DETECTION,
   } as const;
+}
+
+// Phrases speech-to-text models commonly invent from silence or music.
+const NOISE_PHRASES = [
+  /^(thank you|thanks) (so much )?for watching[.!]?$/i,
+  /^(please )?(like and )?subscribe[.!]?$/i,
+  /^subtitles? (by|created by)/i,
+  /^(applause|silence)[.!]?$/i,
+  /^you[.!]?$/i,
+  /^ご視聴ありがとうございました/,
+  /^字幕/,
+  /^감사합니다[.!]?$/,
+  /^продолжение следует/i,
+];
+
+export function isLikelyNoise(raw: string) {
+  const text = raw.trim();
+  if (!text) return true;
+  // From silence, the model sometimes returns a label from its own prompt
+  // ("context:") or echoes the prompt back instead of real speech.
+  if (/^(context|prompt|transcript(ion)?)\s*:?\s*$/i.test(text)) return true;
+  if (isHintEcho(text)) return true;
+  // Only punctuation, symbols, or music notes.
+  if (!/[\p{L}\p{N}]/u.test(text)) return true;
+  // Preserve numbers, short answers and names embedded in English.
+  const letters = text.match(/\p{L}/gu) ?? [];
+  if (letters.filter((c) => !/\p{Script=Latin}/u.test(c)).length > letters.length / 2) return true;
+  const language = messageLanguage(text);
+  if (language && language !== "English") return true;
+  // Short greetings are below messageLanguage's four-word minimum.
+  // Match whole phrases so an English sentence about a language still works.
+  const phrase = text.toLowerCase().replace(/\p{P}+/gu, " ").trim().replace(/\s+/g, " ");
+  if (/^(?:hola(?: c[oó]mo est[aá]s)?|(?:muchas )?gracias|bonjour|merci(?: beaucoup)?|obrigad[oa])$/.test(phrase)) return true;
+  if (/^[[(](?:background )?(?:noise|inaudible|silence|applause|laughter|music|crosstalk)[\])][.!]?$/i.test(text)) return true;
+  return NOISE_PHRASES.some((re) => re.test(text));
+}
+
+// One per WebRTC connection. Transcriptions may finish out of order when
+// someone resumes speaking mid-thought. Wait for the whole group to settle.
+export function createVoiceTurns(
+  send: (event: Record<string, unknown>) => void,
+  playback?: Pick<HTMLAudioElement, "volume">,
+) {
+  const volume = playback?.volume ?? 1;
+  const pending = new Set<string>();
+  const finished = new Set<string>();
+  let hearing = false;
+  let replyDue = false;
+  let generating = false;
+  let playing = false;
+
+  return (event: { type: string; item_id?: string; transcript?: string }) => {
+    const id = event.item_id;
+    switch (event.type) {
+      case "response.created":
+        generating = true;
+        break;
+      case "response.done":
+        generating = false;
+        break;
+      case "output_audio_buffer.started":
+        playing = true;
+        break;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        playing = false;
+        break;
+      case "input_audio_buffer.speech_started":
+        hearing = true;
+        // Make room immediately, without cancelling the coach for a false start.
+        if (playback) playback.volume = volume * 0.25;
+        break;
+      case "input_audio_buffer.speech_stopped":
+        hearing = false;
+        if (playback) playback.volume = volume;
+        break;
+      case "input_audio_buffer.committed":
+        if (id && !finished.has(id)) pending.add(id);
+        break;
+      case "conversation.item.input_audio_transcription.completed":
+      case "conversation.item.input_audio_transcription.failed": {
+        if (!id || finished.has(id)) return false;
+        finished.add(id);
+        pending.delete(id);
+        const valid = event.type.endsWith(".completed") && !isLikelyNoise(event.transcript ?? "");
+        if (valid) replyDue = true;
+        else send({ type: "conversation.item.delete", item_id: id });
+        if (!hearing && !pending.size && replyDue) {
+          replyDue = false;
+          if (generating) send({ type: "response.cancel" });
+          if (playing) send({ type: "output_audio_buffer.clear" });
+          send({ type: "response.create" });
+        }
+        return valid;
+      }
+    }
+    return true;
+  };
 }

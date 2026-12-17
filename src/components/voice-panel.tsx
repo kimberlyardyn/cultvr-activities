@@ -3,7 +3,8 @@
 import { Loader2, Mic, PhoneOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { voiceInputSettings } from "@/lib/voice-input";
+import { openLiveMicrophone, type LiveMicrophone } from "@/lib/live-microphone";
+import { createVoiceTurns, VOICE_LANGUAGE_RULES, voiceInputSettings } from "@/lib/voice-input";
 
 type VoiceStatus = "idle" | "connecting" | "live" | "error";
 
@@ -36,16 +37,16 @@ export function VoicePanel({
     [],
   );
   const peerRef = useRef<RTCPeerConnection | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const micRef = useRef<LiveMicrophone | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const studentItemIdRef = useRef<string | null>(null);
   const coachItemIdRef = useRef<string | null>(null);
   const studentDraftRef = useRef("");
   const coachDraftRef = useRef("");
   const cleanupVoice = useCallback((resetStatus = true) => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+    micRef.current?.stop();
     peerRef.current?.close();
-    streamRef.current = null;
+    micRef.current = null;
     peerRef.current = null;
     audioRef.current = null;
     studentItemIdRef.current = null;
@@ -104,8 +105,13 @@ export function VoicePanel({
         audioElement.srcObject = event.streams[0];
       };
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      const mic = await openLiveMicrophone();
+      if (peerRef.current !== pc) {
+        mic.stop();
+        return;
+      }
+      micRef.current = mic;
+      const { stream } = mic;
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       const dataChannel = pc.createDataChannel("oai-events");
@@ -136,7 +142,7 @@ export function VoicePanel({
               type: "realtime",
               // The server already set the full instructions on this session (and
               // no longer sends them to the browser); only fill them in otherwise.
-              ...(tokenData?.serverInstructions ? {} : { instructions: sessionInstruction }),
+              ...(tokenData?.serverInstructions ? {} : { instructions: sessionInstruction + "\n" + VOICE_LANGUAGE_RULES }),
               audio: {
                 input: voiceInputSettings(),
               },
@@ -161,8 +167,10 @@ export function VoicePanel({
         );
         dataChannel.send(JSON.stringify({ type: "response.create" }));
       });
+      const acceptEvent = createVoiceTurns((message) => dataChannel.send(JSON.stringify(message)), audioElement);
       dataChannel.addEventListener("message", (event) => {
         const payload = JSON.parse(event.data);
+        if (!acceptEvent(payload)) return;
         if (
           payload.type === "conversation.item.input_audio_transcription.completed" &&
           payload.transcript
@@ -173,13 +181,6 @@ export function VoicePanel({
             payload.item_id ?? `student-${Date.now()}`,
             payload.transcript,
             true,
-          );
-        }
-        if (payload.type === "conversation.item.input_audio_transcription.delta" && payload.delta) {
-          upsertTranscriptMessage(
-            "student",
-            payload.item_id ?? `student-${Date.now()}`,
-            payload.delta,
           );
         }
         if (payload.type === "response.output_audio_transcript.delta" && payload.delta) {

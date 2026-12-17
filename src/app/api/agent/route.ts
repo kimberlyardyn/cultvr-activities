@@ -1,3 +1,4 @@
+import { VOICE_LANGUAGE_RULES } from "@/lib/voice-input";
 import { after, NextResponse } from "next/server";
 import OpenAI from "openai";
 import { z } from "zod";
@@ -510,7 +511,7 @@ export async function POST(request: Request) {
     .map((m) => m.content);
   // Reply in the language the student writes in (checked here, since the
   // model kept answering a Spanish-writing student in English).
-  const language = studentLanguage(studentTexts);
+  const language = parsed.data.voice ? "English" : studentLanguage(studentTexts);
   const languageNote =
     language && language !== "English"
       ? `\n\nLANGUAGE: the student is writing in ${language}. Reply in ${language} (keep it natural and simple) until they ask for another language or write to you in another one. Write task, goal and note text on cards in ${language} too; activity and award descriptions stay in English, since applications are in English, unless they ask otherwise.`
@@ -657,7 +658,7 @@ export async function POST(request: Request) {
       {
         role: "system",
         content:
-          SYSTEM_PROMPT +
+          (parsed.data.voice ? SYSTEM_PROMPT.replace(LANGUAGE_RULES, VOICE_LANGUAGE_RULES) : SYSTEM_PROMPT) +
           (parsed.data.session
             ? sessionModeInstructions(parsed.data.session.label, parsed.data.session.focus)
             : "") +

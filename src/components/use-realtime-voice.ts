@@ -1,5 +1,8 @@
 "use client";
 
+import { openLiveMicrophone, type LiveMicrophone } from "@/lib/live-microphone";
+import { createVoiceTurns } from "@/lib/voice-input";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { VoicePhase } from "@/components/use-voice-conversation";
@@ -71,7 +74,7 @@ export function useRealtimeVoice({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<RTCDataChannel | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const micRef = useRef<LiveMicrophone | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Each start() gets a new number, so a stopped conversation's late events are ignored.
@@ -80,7 +83,7 @@ export function useRealtimeVoice({
 
   // Per-conversation bookkeeping.
   const lastActivityRef = useRef(0);
-  const studentTextRef = useRef(new Map<string, string>());
+  const committedRef = useRef(new Set<string>());
   const coachTextRef = useRef(new Map<string, string>());
   const finalRef = useRef(new Set<string>());
   // The opener is shown by the panel itself, so its transcript isn't reported.
@@ -110,8 +113,8 @@ export function useRealtimeVoice({
     pcRef.current?.getSenders().forEach((s) => s.track?.stop());
     pcRef.current?.close();
     pcRef.current = null;
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
+    micRef.current?.stop();
+    micRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.srcObject = null;
@@ -172,16 +175,9 @@ export function useRealtimeVoice({
         break;
       case "input_audio_buffer.committed":
         // Hold the student's place in the chat until their words come in.
-        if (event.item_id && !studentTextRef.current.has(event.item_id)) {
-          studentTextRef.current.set(event.item_id, "");
+        if (event.item_id && !committedRef.current.has(event.item_id)) {
+          committedRef.current.add(event.item_id);
           cb.onStudentText(event.item_id, "", false);
-        }
-        break;
-      case "conversation.item.input_audio_transcription.delta":
-        if (event.item_id && event.delta && !finalRef.current.has(event.item_id)) {
-          const text = (studentTextRef.current.get(event.item_id) ?? "") + event.delta;
-          studentTextRef.current.set(event.item_id, text);
-          cb.onStudentText(event.item_id, text, false);
         }
         break;
       case "conversation.item.input_audio_transcription.completed":
@@ -329,22 +325,22 @@ export function useRealtimeVoice({
     audio.setAttribute("playsinline", "");
     audioRef.current = audio;
 
-    let stream: MediaStream;
+    let mic: LiveMicrophone;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      mic = await openLiveMicrophone();
     } catch {
+      if (session !== sessionRef.current) return "live";
       cleanup();
       setPhase("off");
       setNotice("Microphone access is blocked. Allow it in your browser to talk to the agent.");
       return "blocked";
     }
     if (session !== sessionRef.current) {
-      stream.getTracks().forEach((t) => t.stop());
+      mic.stop();
       return "live";
     }
-    streamRef.current = stream;
+    micRef.current = mic;
+    const { stream } = mic;
 
     try {
       const tokenRes = await fetch("/api/agent/voice-session", {
@@ -366,7 +362,7 @@ export function useRealtimeVoice({
       const channel = pc.createDataChannel("oai-events");
       channelRef.current = channel;
 
-      studentTextRef.current = new Map();
+      committedRef.current = new Set();
       coachTextRef.current = new Map();
       finalRef.current = new Set();
       hiddenResponsesRef.current = new Set();
@@ -383,10 +379,16 @@ export function useRealtimeVoice({
           resolve(false);
         });
       });
+      const acceptEvent = createVoiceTurns(sendEvent, audio);
       channel.addEventListener("message", (e) => {
         if (session !== sessionRef.current) return;
         try {
-          handleEvent(JSON.parse(e.data as string) as ServerEvent);
+          const event = JSON.parse(e.data as string) as ServerEvent;
+          if (acceptEvent(event)) handleEvent(event);
+          else {
+            handleEvent({ type: "conversation.item.input_audio_transcription.failed", item_id: event.item_id });
+            setPhase((p) => p === "thinking" ? (speakingRef.current ? "speaking" : idlePhase()) : p);
+          }
         } catch {
           // ignore malformed events
         }

@@ -4,7 +4,7 @@ import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rate-limit";
 import { logRouteError } from "@/lib/error-log";
-import { isHintEcho, transcriptionPrompt } from "@/lib/voice-input";
+import { isLikelyNoise, transcriptionPrompt } from "@/lib/voice-input";
 
 export const runtime = "nodejs";
 
@@ -47,8 +47,7 @@ export async function POST(request: Request) {
   const upstream = new FormData();
   upstream.append("file", audio, audio.name || "voice-note.webm");
   upstream.append("model", "gpt-4o-transcribe");
-  // Context helps the model hear speech (not invent words from background
-  // music or silence). It's a hint, not a forced language.
+  upstream.append("language", "en");
   upstream.append("prompt", `${transcriptionPrompt()} If there is no clear speech, return nothing.`);
 
   const res = await fetch("https://api.openai.com/v1/audio/transcriptions", {
@@ -70,28 +69,4 @@ export async function POST(request: Request) {
   const data = (await res.json()) as { text?: string };
   const text = typeof data.text === "string" ? data.text.trim() : "";
   return NextResponse.json({ text: isLikelyNoise(text) ? "" : text });
-}
-
-// Phrases speech-to-text models commonly invent from silence or music.
-const NOISE_PHRASES = [
-  /^(thank you|thanks) (so much )?for watching[.!]?$/i,
-  /^(please )?(like and )?subscribe[.!]?$/i,
-  /^subtitles? (by|created by)/i,
-  /^(music|applause|silence|\[music\]|\(music\))[.!]?$/i,
-  /^you[.!]?$/i,
-  /^ご視聴ありがとうございました/,
-  /^字幕/,
-  /^감사합니다[.!]?$/,
-  /^продолжение следует/i,
-];
-
-function isLikelyNoise(text: string) {
-  if (!text) return true;
-  // From silence, the model sometimes returns a label from its own prompt
-  // ("context:") or echoes the prompt back instead of real speech.
-  if (/^(context|prompt|transcript(ion)?)\s*:?\s*$/i.test(text)) return true;
-  if (isHintEcho(text)) return true;
-  // Only punctuation, symbols, or music notes.
-  if (!/[\p{L}\p{N}]/u.test(text)) return true;
-  return NOISE_PHRASES.some((re) => re.test(text));
 }

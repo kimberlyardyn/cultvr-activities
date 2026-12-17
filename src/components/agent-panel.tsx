@@ -36,7 +36,6 @@ import {
   TOOL_META,
   type AgentToolName,
 } from "@/lib/agent/tools";
-import { isHintEcho } from "@/lib/voice-input";
 import { toggleTask } from "@/app/dashboard/actions";
 import { ResumeImportModal } from "@/components/activities-tab";
 import { ActionDetails, ProposalCards } from "@/components/agent-proposals";
@@ -171,38 +170,6 @@ function voiceOpener(hasConversation: boolean, pending: number) {
   }
   if (hasConversation) return RESUME_OPENER;
   return GREETINGS[Math.floor(Math.random() * GREETINGS.length)];
-}
-
-/** Main writing system of a text: "latin", or another script's name. */
-function scriptOf(text: string) {
-  for (const [name, re] of [
-    ["thai", /\p{Script=Thai}/u],
-    ["han", /\p{Script=Han}/u],
-    ["kana", /[\p{Script=Hiragana}\p{Script=Katakana}]/u],
-    ["hangul", /\p{Script=Hangul}/u],
-    ["cyrillic", /\p{Script=Cyrillic}/u],
-    ["arabic", /\p{Script=Arabic}/u],
-    ["hebrew", /\p{Script=Hebrew}/u],
-    ["devanagari", /\p{Script=Devanagari}/u],
-    ["greek", /\p{Script=Greek}/u],
-  ] as const) {
-    if (re.test(text)) return name;
-  }
-  return "latin";
-}
-
-/**
- * Likely noise, not the student: speech-to-text repeating its hint back, or a
- * few words in a script the student hasn't used before.
- */
-function isStrayTranscript(text: string, history: ChatMessage[]) {
-  if (isHintEcho(text)) return true;
-  const script = scriptOf(text);
-  if (script === "latin") return false;
-  const trimmed = text.trim();
-  const short = trimmed.split(/\s+/).length <= 4 && trimmed.length <= 30;
-  if (!short) return false;
-  return !history.some((m) => m.role === "user" && scriptOf(m.text) === script);
 }
 
 function SetupOption({
@@ -646,10 +613,7 @@ export function AgentPanel({
   // Turn-based voice (record, transcribe, reply, speak): the fallback when
   // live voice can't connect.
   const voice = useVoiceConversation({
-    // A short phrase in a script the student hasn't used is almost always
-    // background noise or music mis-transcribed; ignore it and keep listening.
-    onUtterance: (text) =>
-      isStrayTranscript(text, messages) ? Promise.resolve(null) : send(text, { voice: true }),
+    onUtterance: (text) => send(text, { voice: true }),
     onAutoPause: () => setPaused(true),
   });
 
@@ -762,9 +726,8 @@ export function AgentPanel({
   const live = useRealtimeVoice({
     onStudentText: (id, text, final) => {
       if (final) {
-        const others = messagesRef.current.filter((m) => m.rtId !== id);
         // Nothing heard, or background noise mis-transcribed: drop it.
-        if (!text || isStrayTranscript(text, others)) {
+        if (!text) {
           setMessages((cur) => cur.filter((m) => m.rtId !== id));
           return;
         }

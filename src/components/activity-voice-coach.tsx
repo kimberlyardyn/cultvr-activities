@@ -10,7 +10,8 @@ import {
   goalTokens,
   isGoalPrompt,
 } from "@/lib/voice-coach";
-import { voiceInputSettings } from "@/lib/voice-input";
+import { openLiveMicrophone, type LiveMicrophone } from "@/lib/live-microphone";
+import { createVoiceTurns, VOICE_LANGUAGE_RULES, voiceInputSettings } from "@/lib/voice-input";
 
 export type VoiceFieldUpdate = {
   name?: string;
@@ -147,7 +148,7 @@ export function ActivityVoiceCoach({
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const micRef = useRef<LiveMicrophone | null>(null);
   const channelRef = useRef<RTCDataChannel | null>(null);
   const studentItemIdRef = useRef<string | null>(null);
   const coachItemIdRef = useRef<string | null>(null);
@@ -162,9 +163,9 @@ export function ActivityVoiceCoach({
   const coachAskedGoalRef = useRef(false);
 
   const cleanup = useCallback((resetStatus = true) => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    micRef.current?.stop();
     peerRef.current?.close();
-    streamRef.current = null;
+    micRef.current = null;
     peerRef.current = null;
     channelRef.current = null;
     studentItemIdRef.current = null;
@@ -260,8 +261,13 @@ export function ActivityVoiceCoach({
         audio.srcObject = e.streams[0];
       };
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      const mic = await openLiveMicrophone();
+      if (peerRef.current !== pc) {
+        mic.stop();
+        return;
+      }
+      micRef.current = mic;
+      const { stream } = mic;
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
 
       const channel = pc.createDataChannel("oai-events");
@@ -287,7 +293,7 @@ export function ActivityVoiceCoach({
             type: "session.update",
             session: {
               type: "realtime",
-              instructions: sessionInstruction,
+              instructions: sessionInstruction + "\n" + VOICE_LANGUAGE_RULES,
               tools: [UPDATE_FIELDS_TOOL],
               tool_choice: "auto",
               audio: {
@@ -310,8 +316,10 @@ export function ActivityVoiceCoach({
         channel.send(JSON.stringify({ type: "response.create" }));
       });
 
+      const acceptEvent = createVoiceTurns((message) => channel.send(JSON.stringify(message)), audio);
       channel.addEventListener("message", (event) => {
         const payload = JSON.parse(event.data);
+        if (!acceptEvent(payload)) return;
 
         if (
           payload.type === "conversation.item.input_audio_transcription.completed" &&
@@ -345,9 +353,6 @@ export function ActivityVoiceCoach({
             }, 2000);
             goalTimersRef.current.set(sig, timer);
           }
-        }
-        if (payload.type === "conversation.item.input_audio_transcription.delta" && payload.delta) {
-          upsertMessage("student", payload.item_id ?? `student-${Date.now()}`, payload.delta);
         }
         if (payload.type === "response.output_audio_transcript.delta" && payload.delta) {
           upsertMessage("coach", payload.item_id ?? `coach-${Date.now()}`, payload.delta);

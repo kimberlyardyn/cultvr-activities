@@ -1,3 +1,4 @@
+import { voiceInputSettings } from "@/lib/voice-input";
 import { NextResponse } from "next/server";
 
 import { env, hasOpenAIEnv, hasSupabaseEnv } from "@/lib/env";
@@ -44,7 +45,7 @@ export async function POST() {
         session: {
           type: "realtime",
           model: env.openaiRealtimeModel,
-          audio: { output: { voice: COACH_REALTIME_VOICE } },
+          audio: { input: voiceInputSettings(), output: { voice: COACH_REALTIME_VOICE } },
           instructions:
             "You are Cultvr's activity intake coach. Help a high school student quickly capture details about one extracurricular activity for college applications.",
         },

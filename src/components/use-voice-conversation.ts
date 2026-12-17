@@ -1,5 +1,7 @@
 "use client";
 
+import { microphone } from "@/lib/voice-input";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
@@ -323,6 +325,7 @@ export function useVoiceConversation({
       if (event.data.size) chunks.push(event.data);
     };
     recorder.onstop = () => {
+      if (recorderRef.current !== recorder) return;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
       if (!activeRef.current) return;
@@ -381,6 +384,8 @@ export function useVoiceConversation({
             setPhase("hearing");
           }
         } else {
+          // Isolated clicks should not add up to a turn across seconds of silence.
+          if (!heard && now - lastVoiceAt > 200) voicedMs = 0;
           noiseFloor = noiseFloor * 0.98 + rms * 0.02;
         }
       }
@@ -397,7 +402,8 @@ export function useVoiceConversation({
   /** Begin a hands-free conversation. Call from a tap/click. If `opener` is
    *  given, the agent says it first, then starts listening. */
   async function start(opener?: string) {
-    if (activeRef.current) return;
+    if (activeRef.current || ctxRef.current) return;
+    const session = ++sessionRef.current;
     setNotice(null);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setNotice("Voice isn't supported in this browser.");
@@ -408,20 +414,23 @@ export function useVoiceConversation({
       const ctx = new AudioContext();
       ctxRef.current = ctx;
       await ctx.resume();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      if (session !== sessionRef.current) return;
+      const stream = await navigator.mediaDevices.getUserMedia(microphone);
+      if (session !== sessionRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       ctx.createMediaStreamSource(stream).connect(analyser);
       analyserRef.current = analyser;
-      sessionRef.current += 1;
       activeRef.current = true;
       silentTurnsRef.current = 0;
       if (opener) void speak(opener);
       else listen();
     } catch {
+      if (session !== sessionRef.current) return;
       stop();
       setNotice("Microphone access is blocked. Allow it in your browser to talk to the agent.");
     }
